@@ -5,4 +5,7 @@
 .config
 .config/yazi
 .config/zed
+.gemini
+.gemini/config
+.gemini/config/rules
 Library/LaunchAgents

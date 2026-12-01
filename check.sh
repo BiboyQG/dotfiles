@@ -244,6 +244,7 @@ mkdir -p \
   "$SETUP_FIXTURE_SOURCE/home/.config/yazi" \
   "$SETUP_FIXTURE_SOURCE/home/.config/zed" \
   "$SETUP_FIXTURE_SOURCE/home/.config/preflight-boundary" \
+  "$SETUP_FIXTURE_SOURCE/home/.gemini/config/rules" \
   "$SETUP_FIXTURE_SOURCE/home/Library/LaunchAgents" \
   "$SETUP_FIXTURE_HOME/.config/preflight-boundary" \
   "$SETUP_FIXTURE_TMP" \
@@ -604,6 +605,7 @@ manifest_file_lines="$(
 # into a real directory instead of folding the directory into the repository.
 assert_line "$manifest_target_dirs" ".codex"
 assert_line "$manifest_target_dirs" ".config/zed"
+assert_line "$manifest_target_dirs" ".gemini/config/rules"
 
 log "Checking home package source boundaries"
 boundary_failed=0
@@ -640,6 +642,7 @@ fi
 assert_line "$(<"$worktree_leaf_plan")" "LINK .codex/AGENTS.md"
 assert_line "$(<"$worktree_leaf_plan")" "LINK .config/zed/keymap.json"
 assert_line "$(<"$worktree_leaf_plan")" "LINK .config/zed/settings.json"
+assert_line "$(<"$worktree_leaf_plan")" "LINK .gemini/config/rules/engineering.md"
 
 log "Building and analyzing SketchyBar helpers"
 helper_bin_dir="$CHECK_WORK_DIR/helpers"
