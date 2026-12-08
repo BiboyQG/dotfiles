@@ -14,7 +14,6 @@ brew "yazi"
 brew "ffmpeg"
 brew "sevenzip"
 brew "jq"
-brew "yq"
 brew "json5"
 brew "poppler"
 brew "resvg"
@@ -33,10 +32,9 @@ brew "gh"
 brew "node"
 brew "bat"
 brew "uv"
-brew "terminal-notifier"
 brew "lua"
 brew "switchaudio-osx"
-brew "felixkratz/formulae/sketchybar"
+brew "felixkratz/formulae/sketchybar", trusted: true
 brew "tmux"
 
 cask "pearcleaner"
@@ -44,15 +42,14 @@ cask "font-jetbrains-mono-nerd-font"
 cask "font-monaspace"
 cask "font-maple-mono-nf-cn"
 cask "font-symbols-only-nerd-font"
-cask "font-sketchybar-app-font", args: { force: true }
-cask "sf-symbols"
+cask "font-sketchybar-app-font"
 cask "font-sf-mono"
 cask "font-sf-pro"
-cask "nikitabobko/tap/aerospace"
-cask "abue-ammar/tinycast/tinycast"
+cask "nikitabobko/tap/aerospace", trusted: true
+cask "abue-ammar/tinycast/tinycast", trusted: true
 cask "openusage"
-cask "phibrowser/tap/phi"
-cask "oomol-lab/tap/lockime"
+cask "phibrowser/tap/phi", trusted: true
+cask "oomol-lab/tap/lockime", trusted: true
 # Mac Studio only; brew_bundle_cask_skip skips it on the other Macs.
 cask "mos"
 cask "zed"

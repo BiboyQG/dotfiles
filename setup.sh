@@ -218,14 +218,23 @@ preflight_brew_taps() {
   [[ -x /opt/homebrew/bin/brew ]] || return 0
 
   log "Checking existing Homebrew taps"
-  local output tap tap_dir
-  local -a taps
+  local output repo_output tap
+  local -a taps tap_dirs
+  local index
   output="$(declared_brew_taps)" || return 1
   taps=("${(@f)output}")
-  for tap in "${taps[@]}"; do
-    [[ -n "$tap" ]] || continue
-    tap_dir="$(/opt/homebrew/bin/brew --repository "$tap")" || return 1
-    preflight_github_checkout "${tap%%/*}/homebrew-${tap#*/}" "$tap_dir" || return 1
+  taps=("${(@)taps:#}")
+  (( ${#taps[@]} )) || return 0
+  repo_output="$(HOMEBREW_NO_AUTO_UPDATE=1 /opt/homebrew/bin/brew --repository "${taps[@]}")" || return 1
+  tap_dirs=("${(@f)repo_output}")
+  tap_dirs=("${(@)tap_dirs:#}")
+  if (( ${#tap_dirs[@]} != ${#taps[@]} )); then
+    printf "Expected %d Homebrew tap paths, got %d.\n" "${#taps[@]}" "${#tap_dirs[@]}" >&2
+    return 1
+  fi
+  for (( index = 1; index <= ${#taps[@]}; index++ )); do
+    tap="${taps[index]}"
+    preflight_github_checkout "${tap%%/*}/homebrew-${tap#*/}" "${tap_dirs[index]}" || return 1
   done
 }
 
@@ -634,49 +643,8 @@ install_homebrew() {
   eval "$(/opt/homebrew/bin/brew shellenv)"
 }
 
-declared_brew_trust_targets() {
-  local line dependency_type dependency
-
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    line="${line#"${line%%[![:space:]]*}"}"
-    case "$line" in
-      brew\ \"* | cask\ \"*)
-        dependency_type="${line%% *}"
-        dependency="${line#*\"}"
-        dependency="${dependency%%\"*}"
-        if [[ "$dependency" == */*/* ]]; then
-          print -r -- "$dependency_type"$'\t'"$dependency"
-        fi
-        ;;
-    esac
-  done <"$DOTFILES_DIR/Brewfile"
-}
-
 install_brew_packages() {
   log "Installing Homebrew packages"
-
-  local tap_output tap
-  local -a taps
-  tap_output="$(declared_brew_taps)"
-  taps=("${(@f)tap_output}")
-  for tap in "${taps[@]}"; do
-    [[ -n "$tap" ]] || continue
-    brew tap "$tap"
-  done
-
-  local trust_output trust_target dependency_type dependency
-  local -a trust_targets
-  trust_output="$(declared_brew_trust_targets)"
-  trust_targets=("${(@f)trust_output}")
-  for trust_target in "${trust_targets[@]}"; do
-    [[ -n "$trust_target" ]] || continue
-    IFS=$'\t' read -r dependency_type dependency <<<"$trust_target"
-    if [[ "$dependency_type" == cask ]]; then
-      brew trust --cask "$dependency"
-    else
-      brew trust --formula "$dependency"
-    fi
-  done
 
   local bundle_cask_skip
   bundle_cask_skip="$(brew_bundle_cask_skip)"

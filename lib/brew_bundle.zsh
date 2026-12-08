@@ -1,17 +1,26 @@
 brew_bundle_cask_skip() {
+  local apps_dir="${1:-/Applications}"
   local -aU skip=(${=HOMEBREW_BUNDLE_CASK_SKIP:-})
-  local pair cask model
+  local pair cask installed_output installed_cask model
+  local -a present_casks=()
+  local -A installed_casks=()
   local -a unmanaged_apps=(
-    'zed:/Applications/Zed.app'
-    'mos:/Applications/Mos.app'
+    "zed:$apps_dir/Zed.app"
+    "mos:$apps_dir/Mos.app"
   )
 
   for pair in "${unmanaged_apps[@]}"; do
-    cask="${pair%%:*}"
-    if [[ -d "${pair#*:}" ]] && ! brew list --cask "$cask" >/dev/null 2>&1; then
-      skip+=("$cask")
-    fi
+    [[ -d "${pair#*:}" ]] && present_casks+=("${pair%%:*}")
   done
+  if (( ${#present_casks[@]} )); then
+    installed_output="$(brew list --cask)" || return 1
+    for installed_cask in "${(@f)installed_output}"; do
+      [[ -n "$installed_cask" ]] && installed_casks[$installed_cask]=1
+    done
+    for cask in "${present_casks[@]}"; do
+      (( ${+installed_casks[$cask]} )) || skip+=("$cask")
+    done
+  fi
 
   # Mos smooths the mouse wheel on the Mac Studio; the MacBook Pro has no
   # mouse and scrolls with Homerow. The marketing name ("Mac Studio",

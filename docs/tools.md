@@ -32,7 +32,6 @@ Packages are declared in [Brewfile](../Brewfile); other installers are in [setup
 | Fzf                 | `brew`               | Fuzzy finder                                                                                                        |
 | Fd                  | `brew`               | Fast `find` alternative                                                                                             |
 | Jq                  | `brew`               | JSON processor                                                                                                      |
-| Yq                  | `brew`               | YAML/TOML processor                                                                                                 |
 | Json5               | `brew`               | JSON5 validator used by `check.sh`                                                                                  |
 | 7zip                | `brew`               | Archive tool (`7zz`)                                                                                                |
 | FFmpeg              | `brew`               | Media toolkit                                                                                                       |
@@ -47,9 +46,8 @@ Packages are declared in [Brewfile](../Brewfile); other installers are in [setup
 | Dust                | `brew`               | `du` alternative                                                                                                    |
 | hf                  | `brew`               | Hugging Face Hub CLI                                                                                                |
 | Mole                | `brew`               | Deep clean and optimize macOS                                                                                       |
-| Terminal-notifier   | `brew`               | Send macOS notifications from CLI                                                                                   |
 | Pearcleaner         | `brew --cask`        | App uninstaller + leftover cleanup                                                                                  |
-| Fonts               | `brew --cask`        | JetBrains Mono NF, Monaspace, Maple Mono NF CN, Symbols Nerd Font, SketchyBar app font, SF Mono, SF Pro, SF Symbols |
+| Fonts               | `brew --cask`        | JetBrains Mono NF, Monaspace, Maple Mono NF CN, Symbols Nerd Font, SketchyBar app font, SF Mono, SF Pro             |
 | Uv                  | `brew`               | Python package/venv manager                                                                                         |
 | Zed                 | `brew --cask`        | Native GUI and SSH remote code editor (`zed` CLI linked into `~/.local/bin`)                                        |
 | Phi                 | `brew --cask`        | Browser used by the AeroSpace shortcut                                                                              |

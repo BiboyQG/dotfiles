@@ -548,12 +548,25 @@ done < <(repo_files '*.json' '*.jsonc')
 jq empty home/.config/lockime/rules.json
 
 log "Checking Brewfile"
-ruby -c Brewfile >/dev/null
-brew_trust_targets="$(
-  env "${ISOLATED_ENV[@]}" zsh -c \
-    'source "$1"; declared_brew_trust_targets' zsh "$ROOT/setup.sh"
-)"
-[[ "$brew_trust_targets" == $'brew\tfelixkratz/formulae/sketchybar\ncask\tnikitabobko/tap/aerospace\ncask\tabue-ammar/tinycast/tinycast\ncask\tphibrowser/tap/phi\ncask\toomol-lab/tap/lockime' ]]
+ruby - Brewfile <<'RUBY'
+taps = []
+undeclared_taps = []
+untrusted = []
+dsl = Object.new
+dsl.define_singleton_method(:tap) { |name, **| taps << name }
+check_entry = lambda do |kind, name, **opts|
+  parts = name.split("/")
+  next unless parts.length == 3
+  tap_name = "#{parts[0]}/#{parts[1]}"
+  undeclared_taps << "#{kind} #{name}" unless taps.include?(tap_name)
+  untrusted << "#{kind} #{name}" unless opts[:trusted] == true
+end
+dsl.define_singleton_method(:brew) { |name, **opts| check_entry.call(:brew, name, **opts) }
+dsl.define_singleton_method(:cask) { |name, **opts| check_entry.call(:cask, name, **opts) }
+dsl.instance_eval(File.read(ARGV[0]), ARGV[0])
+abort "Brewfile entries with undeclared taps: #{undeclared_taps.join(', ')}" unless undeclared_taps.empty?
+abort "Tap-qualified Brewfile entries missing trusted: true: #{untrusted.join(', ')}" unless untrusted.empty?
+RUBY
 
 log "Checking generated-state boundaries"
 [[ -s home/.codex/AGENTS.md ]]
