@@ -17,7 +17,7 @@ valid_ipv4() {
 
 for url in "${endpoints[@]}"; do
   if raw="$(curl -4 -fsSL --max-time 2 "$url" 2>/dev/null)"; then
-    ip="$(printf '%s' "$raw" | tr -d ' \t\r\n')"
+    ip="${raw//[$' \t\r\n']/}"
     if valid_ipv4 "$ip"; then
       printf '%s\n' "$ip"
       exit 0
