@@ -127,7 +127,7 @@ local function volume_toggle_details(env)
   local revision = device_revision
   popup_open = true
   volume_bracket:set({ popup = { drawing = true } })
-  sbar.exec("SwitchAudioSource -t output -c", function(result, exit_code)
+  sbar.exec("SwitchAudioSource -c", function(result, exit_code)
     if revision ~= device_revision or exit_code ~= 0 or type(result) ~= "string" then return end
     local current = result:gsub("[\r\n]+$", "")
     sbar.exec("SwitchAudioSource -a -t output", function(available, list_exit_code)

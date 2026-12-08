@@ -105,7 +105,7 @@ battery:subscribe({"forced", "routine", "power_source_change", "system_woke"}, f
   end)
 end)
 
-battery:subscribe("mouse.clicked", function(env)
+battery:subscribe("mouse.clicked", function()
   local opening = battery:query().popup.drawing == "off"
   battery:set({ popup = { drawing = opening } })
   if not opening then return end

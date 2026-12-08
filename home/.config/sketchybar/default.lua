@@ -28,11 +28,6 @@ sbar.default({
     corner_radius = 9,
     border_width = 2,
     border_color = colors.bg2,
-    image = {
-      corner_radius = 9,
-      border_color = colors.grey,
-      border_width = 1
-    }
   },
   popup = {
     background = {
@@ -46,5 +41,4 @@ sbar.default({
   },
   padding_left = 5,
   padding_right = 5,
-  scroll_texts = true,
 })

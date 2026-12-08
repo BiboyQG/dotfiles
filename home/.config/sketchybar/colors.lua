@@ -4,7 +4,6 @@ return {
 	red = 0xfffc5d7c,
 	green = 0xff9ed072,
 	blue = 0xff76cce0,
-	yellow = 0xffe7c664,
 	orange = 0xfff39660,
 	grey = 0xff7f8490,
 	transparent = 0x00000000,

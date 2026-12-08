@@ -402,7 +402,7 @@ space_window_observer:subscribe("aerospace_windows_change", update_aerospace_win
 space_window_observer:subscribe("space_windows_change", update_space_windows)
 space_window_observer:subscribe("aerospace_workspace_change", update_workspace_focus)
 
-spaces_indicator:subscribe("swap_menus_and_spaces", function(env)
+spaces_indicator:subscribe("swap_menus_and_spaces", function()
   spaces_mode_visible = not spaces_mode_visible
   sbar.begin_config()
   spaces_indicator:set({
@@ -414,7 +414,7 @@ spaces_indicator:subscribe("swap_menus_and_spaces", function(env)
   sbar.end_config()
 end)
 
-spaces_indicator:subscribe("mouse.entered", function(env)
+spaces_indicator:subscribe("mouse.entered", function()
   sbar.animate("tanh", 30, function()
     spaces_indicator:set({
       background = {
@@ -427,7 +427,7 @@ spaces_indicator:subscribe("mouse.entered", function(env)
   end)
 end)
 
-spaces_indicator:subscribe("mouse.exited", function(env)
+spaces_indicator:subscribe("mouse.exited", function()
   sbar.animate("tanh", 30, function()
     spaces_indicator:set({
       background = {
@@ -440,6 +440,6 @@ spaces_indicator:subscribe("mouse.exited", function(env)
   end)
 end)
 
-spaces_indicator:subscribe("mouse.clicked", function(env)
+spaces_indicator:subscribe("mouse.clicked", function()
   sbar.trigger("swap_menus_and_spaces")
 end)

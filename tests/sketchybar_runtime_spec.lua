@@ -19,13 +19,11 @@ local function fake_sbar()
   local state = {
     objects = {},
     brackets = {},
-    events = {},
     subscriptions = {},
     execs = {},
     triggers = {},
     delays = {},
     delay_seconds = {},
-    pushes = {},
     removed = {},
     generated = 0,
     set_calls = 0,
@@ -51,10 +49,6 @@ local function fake_sbar()
       merge(self.properties, update)
     end
 
-    function object:push(values)
-      table.insert(state.pushes, { values = values })
-    end
-
     function object:subscribe(events, callback)
       if type(events) == "string" then events = { events } end
       for _, event in ipairs(events) do
@@ -77,7 +71,6 @@ local function fake_sbar()
 
   function sbar.add(kind, first, second, third)
     if kind == "event" then
-      state.events[first] = second
       return { name = first }
     end
 
@@ -91,8 +84,6 @@ local function fake_sbar()
         state.generated = state.generated + 1
         name, members, properties = "bracket." .. state.generated, first, second
       end
-    elseif kind == "graph" then
-      name, properties = first, third
     elseif kind == "slider" then
       state.generated = state.generated + 1
       name, properties = "slider." .. state.generated, second
@@ -182,7 +173,6 @@ package.loaded.colors = {
   blue = "blue",
   green = "green",
   orange = "orange",
-  yellow = "yellow",
   white = "white",
   transparent = "transparent",
   with_alpha = function(value) return value end,
@@ -198,7 +188,6 @@ package.loaded.settings = {
   },
   group_paddings = 5,
   paddings = 5,
-  config_dir = "/fake/sketchybar",
 }
 package.loaded["helpers.app_icons"] = { Arc = "A", kitty = "K", Safari = "S", Default = "D" }
 package.loaded["helpers.shell"] = { quote = function(value) return string.format("%q", value) end }
