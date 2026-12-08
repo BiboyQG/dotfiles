@@ -588,15 +588,23 @@ env "${ISOLATED_ENV[@]}" zsh -c '
 
 log "Checking tmux plugin manifest"
 rg -Fxq 'source-file ~/.config/tmux/plugins.conf' home/.tmux.conf
+rg -Fxq 'set -g status-left ""' home/.tmux.conf
+rg -Fxq "run '~/.tmux/plugins/tmux/catppuccin.tmux'" home/.tmux.conf
 if rg -q '^[[:space:]]*set -g @plugin' home/.tmux.conf; then
   printf "tmux plugins must be declared only in plugins.conf.\n" >&2
   exit 1
 fi
-# Validate the manifest with setup.sh's own parser. The isolated HOME has no
-# plugin checkouts, so only the manifest rules apply.
-env "${ISOLATED_ENV[@]}" zsh -fc '
+# Validate the manifest parser and exact-basename pruning in an isolated HOME.
+env "${ISOLATED_ENV[@]}" HOME="$CHECK_WORK_DIR/tmux-manifest-home" zsh -fc '
+  set -euo pipefail
   source "$1"
   preflight_tmux_plugins >/dev/null
+  ensure_latest_git_checkout() { mkdir -p "$2/.git"; }
+  mkdir -p "$HOME/.tmux/plugins/tpm/.git" "$HOME/.tmux/plugins/tmux-extra/.git"
+  install_tmux_plugins >/dev/null
+  [[ -d "$HOME/.tmux/plugins/tmux/.git" ]]
+  [[ ! -e "$HOME/.tmux/plugins/tpm" ]]
+  [[ ! -e "$HOME/.tmux/plugins/tmux-extra" ]]
 ' setup-tmux-plugins "$ROOT/setup.sh"
 
 log "Reading the Stow target-directory manifest"
@@ -771,9 +779,9 @@ PY
 
   log "Checking tmux configuration in an isolated live server"
   installed_tmux_plugins="$HOME/.tmux/plugins"
-  [[ -x "$installed_tmux_plugins/tpm/tpm" ]] || {
-    printf "Installed TPM checkout is missing or not executable: %s\n" \
-      "$installed_tmux_plugins/tpm/tpm" >&2
+  [[ -x "$installed_tmux_plugins/tmux/catppuccin.tmux" ]] || {
+    printf "Installed Catppuccin tmux plugin is missing or not executable: %s\n" \
+      "$installed_tmux_plugins/tmux/catppuccin.tmux" >&2
     exit 1
   }
   create_stow_target "$ISOLATED_HOME"
@@ -805,6 +813,7 @@ PY
     sed 's/^/  /' "$tmux_config_output" >&2
     exit 1
   }
+  [[ -z "$(env "${ISOLATED_ENV[@]}" tmux -S "$TMUX_SOCKET" show-options -gv status-left)" ]]
   env "${ISOLATED_ENV[@]}" tmux -S "$TMUX_SOCKET" kill-server
   TMUX_STARTED=0
 

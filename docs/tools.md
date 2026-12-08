@@ -15,7 +15,6 @@ Packages are declared in [Brewfile](../Brewfile); other installers are in [setup
 | Zinit               | `git`                | Zsh plugin manager (`zinit`)                                                                                        |
 | Node                | `brew`               | Node.js runtime (`node`, `npm`, `npx`)                                                                              |
 | Tmux                | `brew`               | Terminal multiplexer                                                                                                |
-| Tmux Plugin Manager | `git`                | Tmux plugin manager (`tpm`)                                                                                         |
 | Sketchybar          | `brew`               | macOS status bar replacement                                                                                        |
 | Lua                 | `brew`               | Runtime for Sketchybar scripting and `check.sh` Lua checks                                                          |
 | SwitchAudioSource   | `brew`               | Switch macOS audio devices (`SwitchAudioSource`)                                                                    |

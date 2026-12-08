@@ -193,8 +193,8 @@ preflight_github_checkout() {
   [[ -e "$checkout" || -L "$checkout" ]] || return 0
   preflight_git_checkout "$checkout" || return 1
   remote="$(git -C "$checkout" remote get-url origin 2>/dev/null || true)"
-  # TPM clones from https://git::@github.com/<owner>/<repo>; a url.insteadOf
-  # in ~/.gitconfig makes get-url print the git@github.com: or ssh:// form.
+  # Legacy TPM checkouts used https://git::@github.com/<owner>/<repo>; a
+  # url.insteadOf in ~/.gitconfig makes get-url print git@github.com: or ssh://.
   actual_repository="${${remote%.git}#(https://(git::@|)github.com/|git@github.com:|ssh://git@github.com/)}"
   if [[ "${(L)actual_repository}" != "${(L)repository}" ]]; then
     printf "Unexpected origin for Git checkout %s at %s: %s\n" \
@@ -528,11 +528,15 @@ preflight_tmux_plugins() {
   log "Checking tmux plugin manifest"
 
   local output repository plugin
-  local tpm_count=0
   local -a repositories
   local -A seen_plugins
   output="$(tmux_plugin_repositories)" || return 1
   repositories=("${(@f)output}")
+  repositories=("${(@)repositories:#}")
+  if (( ! ${#repositories[@]} )); then
+    printf "The tmux plugin manifest is empty.\n" >&2
+    return 1
+  fi
 
   for repository in "${repositories[@]}"; do
     plugin="${repository##*/}"
@@ -541,15 +545,9 @@ preflight_tmux_plugins() {
       return 1
     fi
     seen_plugins[$plugin]=1
-    [[ "$repository" == "tmux-plugins/tpm" ]] && (( tpm_count += 1 ))
 
     preflight_github_checkout "$repository" "$HOME/.tmux/plugins/$plugin" || return 1
   done
-
-  if (( tpm_count != 1 )); then
-    printf "The tmux plugin manifest must declare exactly one TPM repository.\n" >&2
-    return 1
-  fi
 }
 
 preflight_setup() {
@@ -880,30 +878,24 @@ install_sketchybar_assets() {
 install_tmux_plugins() {
   log "Installing latest tmux plugins"
 
-  local output repository plugin plugin_dir tpm_repository
+  local output repository plugin plugin_dir
   local -a repositories
-  output="$(tmux_plugin_repositories)"
+  local -A declared_plugins
+  output="$(tmux_plugin_repositories)" || return 1
   repositories=("${(@f)output}")
-  # preflight_tmux_plugins already required exactly one TPM entry and
-  # checked the origin of every existing checkout.
-  tpm_repository="${(@M)repositories:#*/tpm}"
+  repositories=("${(@)repositories:#}")
 
-  local tpm_dir="$HOME/.tmux/plugins/tpm"
-  ensure_latest_git_checkout "https://github.com/$tpm_repository.git" "$tpm_dir"
-
-  /bin/bash "$tpm_dir/scripts/install_plugins.sh"
-  # plugins.conf is the manifest; remove checkouts it no longer declares.
-  /bin/bash "$tpm_dir/scripts/clean_plugins.sh"
-
+  mkdir -p "$HOME/.tmux/plugins"
   for repository in "${repositories[@]}"; do
     plugin="${repository##*/}"
-    [[ "$plugin" == "tpm" ]] && continue
-    plugin_dir="$HOME/.tmux/plugins/$plugin"
-    if [[ ! -d "$plugin_dir/.git" ]]; then
-      printf "TPM did not install expected plugin: %s\n" "$plugin" >&2
-      exit 1
-    fi
-    ensure_latest_git_checkout "https://github.com/$repository.git" "$plugin_dir"
+    declared_plugins[$plugin]=1
+    ensure_latest_git_checkout "https://github.com/$repository.git" \
+      "$HOME/.tmux/plugins/$plugin"
+  done
+
+  # plugins.conf is the manifest; remove checkouts it no longer declares.
+  for plugin_dir in "$HOME/.tmux/plugins"/*(N/); do
+    (( ${+declared_plugins[${plugin_dir:t}]} )) || rm -rf -- "$plugin_dir"
   done
 }
 
