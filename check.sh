@@ -245,7 +245,6 @@ mkdir -p \
   "$SETUP_FIXTURE_SOURCE/home/.config/zed" \
   "$SETUP_FIXTURE_SOURCE/home/.config/preflight-boundary" \
   "$SETUP_FIXTURE_SOURCE/home/.gemini/config/rules" \
-  "$SETUP_FIXTURE_SOURCE/home/Library/LaunchAgents" \
   "$SETUP_FIXTURE_HOME/.config/preflight-boundary" \
   "$SETUP_FIXTURE_TMP" \
   "$SETUP_SNAPSHOT_DIR"
@@ -548,9 +547,8 @@ while IFS= read -r file; do
 done < <(repo_files '*.json' '*.jsonc')
 jq empty home/.config/lockime/rules.json
 
-log "Checking Brewfile and LaunchAgent"
+log "Checking Brewfile"
 ruby -c Brewfile >/dev/null
-plutil -lint home/Library/LaunchAgents/com.biboy.openusage.plist >/dev/null
 brew_trust_targets="$(
   env "${ISOLATED_ENV[@]}" zsh -c \
     'source "$1"; declared_brew_trust_targets' zsh "$ROOT/setup.sh"

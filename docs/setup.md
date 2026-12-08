@@ -25,7 +25,7 @@ Setup stops on a conflicting existing file instead of adopting it; move or merge
 3. Install Homebrew if missing, tap the [Brewfile](../Brewfile)'s third-party taps and `brew trust` its tap-qualified entries, then install or upgrade the bundle. A Zed or Mos app that Homebrew did not install is kept, and the Mos cask is installed on a Mac Studio only (`check.sh --live` applies the same rule).
 4. Link `home/` with Stow without adopting existing files, and create `~/.gitconfig` empty if it is missing.
 5. Install or update Claude Code, Codex CLI, and Antigravity CLI (official installers, `~/.local/bin`), zinit and the zsh plugins, kitty, the `zed` CLI link (`~/.local/bin/zed`), SbarLua and the SketchyBar menu helper (`~/.local/libexec/sketchybar`), the tmux plugins, and the pinned Yazi flavor; zsh and tmux plugins that are no longer declared are removed.
-6. Restart OpenUsage, load the configuration in [`home/.config/lockime/rules.json`](../home/.config/lockime/rules.json) into LockIME and launch or relaunch it, reload AeroSpace's config in place (launching or relaunching it only when it is not running or its binary changed), then restart SketchyBar once AeroSpace responds, and check that each service responds.
+6. Load the configuration in [`home/.config/lockime/rules.json`](../home/.config/lockime/rules.json) into LockIME and launch or relaunch it, reload AeroSpace's config in place (launching or relaunching it only when it is not running or its binary changed), then restart SketchyBar once AeroSpace responds, and check that each service responds.
 
 Setup fails when a zinit update logs an error or leaves a plugin behind its upstream (log: `${XDG_STATE_HOME:-~/.local/state}/dotfiles/zinit-update.log`).
 
@@ -36,7 +36,6 @@ Setup fails when a zinit update logs an error or leaves a plugin behind its upst
 | [`home/`](../home/)                                                                            | GNU Stow package deployed into the home directory                      |
 | [`home/.config/`](../home/.config/)                                                            | Application settings and runtime scripts                               |
 | [`home/bin/`](../home/bin/)                                                                    | Command helpers                                                        |
-| [`home/Library/LaunchAgents/`](../home/Library/LaunchAgents/)                                  | Managed LaunchAgents                                                   |
 | [`setup.sh`](../setup.sh), [`check.sh`](../check.sh), [`lib/`](../lib/), [`tests/`](../tests/) | Installation, validation, shared logic, and check fixtures             |
 | [`stow-target-dirs.txt`](../stow-target-dirs.txt)                                              | Directories that must stay real instead of becoming directory symlinks |
 

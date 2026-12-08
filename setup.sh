@@ -715,6 +715,22 @@ link_dotfiles() {
     exit 1
   fi
 
+  local legacy_agents_dir="$HOME/Library/LaunchAgents"
+  if [[ -L "$legacy_agents_dir" \
+    && "$(readlink "$legacy_agents_dir")" == (|*/)home/Library/LaunchAgents ]]; then
+    launchctl bootout "gui/$(id -u)/com.biboy.openusage" 2>/dev/null || true
+    rm -- "$legacy_agents_dir"
+    mkdir -p "$legacy_agents_dir"
+  fi
+  local legacy_plist="$legacy_agents_dir/com.biboy.openusage.plist"
+  if [[ -L "$legacy_plist" \
+    && "$(readlink "$legacy_plist")" == (|*/)home/Library/LaunchAgents/com.biboy.openusage.plist ]]; then
+    launchctl bootout "gui/$(id -u)/com.biboy.openusage" 2>/dev/null \
+      || launchctl bootout "gui/$(id -u)" "$legacy_plist" 2>/dev/null \
+      || true
+    rm -- "$legacy_plist"
+  fi
+
   # Git reads the tracked ~/.config/git/config first and writes
   # `git config --global` (and gh auth setup-git) into ~/.gitconfig whenever
   # that file exists, so keeping an untracked one keeps tool-written
@@ -941,35 +957,6 @@ wait_for_process_exit() {
   return 1
 }
 
-restart_openusage() {
-  if process_running OpenUsage; then
-    if ! osascript -e 'quit app "OpenUsage"' >/dev/null; then
-      skip "Could not stop OpenUsage."
-      return 1
-    fi
-    if ! wait_for_process_exit OpenUsage; then
-      skip "OpenUsage did not stop; restart it manually."
-      return 1
-    fi
-  fi
-
-  if ! open -gja OpenUsage; then
-    skip "Could not open OpenUsage."
-    return 1
-  fi
-
-  local attempt
-  for attempt in {1..20}; do
-    if curl -fsS --connect-timeout 1 --max-time 1 \
-      http://127.0.0.1:6736/v1/usage/codex >/dev/null 2>&1; then
-      return 0
-    fi
-    sleep 0.25
-  done
-  skip "OpenUsage local API is not reachable after launch."
-  return 1
-}
-
 restart_lockime() {
   # LockIME keeps its rules in its own defaults domain and writes them back
   # whenever it saves, so the rules are loaded while it is not running.
@@ -1078,10 +1065,9 @@ restart_sketchybar() {
 }
 
 restart_services() {
-  log "Restarting OpenUsage, LockIME, AeroSpace, and SketchyBar"
+  log "Restarting LockIME, AeroSpace, and SketchyBar"
 
   local failed=0
-  restart_openusage || failed=1
   restart_lockime || failed=1
   if restart_aerospace; then
     restart_sketchybar || failed=1

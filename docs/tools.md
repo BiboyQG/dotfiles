@@ -21,7 +21,7 @@ Packages are declared in [Brewfile](../Brewfile); other installers are in [setup
 | SwitchAudioSource   | `brew`               | Switch macOS audio devices (`SwitchAudioSource`)                                                                    |
 | SbarLua             | `git`                | Lua API for Sketchybar                                                                                              |
 | AeroSpace           | `brew --cask`        | Tiling window manager for macOS                                                                                     |
-| OpenUsage           | `brew --cask`        | Local AI usage API and menu bar app                                                                                 |
+| OpenUsage           | `brew --cask`        | AI usage menu bar app                                                                                               |
 | Tinycast            | `brew --cask`        | Native app launcher, bound to Command+Space in its settings                                                         |
 | Yazi                | `brew`               | Terminal file manager                                                                                               |
 | Lazygit             | `brew`               | Terminal UI for git operations                                                                                      |
