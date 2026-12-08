@@ -36,17 +36,15 @@ local battery_bracket = sbar.add("bracket", "widgets.battery.bracket", { battery
 
 local battery_padding = layout.group_padding("widgets.battery.padding")
 
-local function set_battery_visible(visible)
-  battery:set({ drawing = visible })
-  battery_bracket:set({ drawing = visible })
-  battery_padding:set({ drawing = visible })
-end
+local popup_open = false
+local rendered = {}
 
 -- pmset prints "NN%; <state>; ..." where the state is charging, discharging,
 -- charged, finishing charge or AC attached. "AC Power" in the header only
 -- says the adapter is connected, which also holds while a charge limit or
 -- Optimized Battery Charging keeps the battery from charging.
 local function parse_battery(batt_info)
+  if type(batt_info) ~= "string" then return nil end
   local charge = batt_info:match("(%d+)%%")
   if not charge then return nil end
   local status = batt_info:match("%d+%%; ([^;]+);")
@@ -57,10 +55,21 @@ local function parse_battery(batt_info)
   }
 end
 
-local function set_remaining_time(info)
+local function remaining_fields(info)
+  return info.charging and "Time to full:" or "Time remaining:",
+    info.remaining and info.remaining .. "h" or "No estimate"
+end
+
+local function update_remaining_time(info)
+  local rem_icon, rem_label = remaining_fields(info)
+  if rendered.remaining_icon == rem_icon and rendered.remaining_label == rem_label then
+    return
+  end
+  rendered.remaining_icon = rem_icon
+  rendered.remaining_label = rem_label
   remaining_time:set({
-    icon = { string = info.charging and "Time to full:" or "Time remaining:" },
-    label = { string = info.remaining and info.remaining .. "h" or "No estimate" },
+    icon = { string = rem_icon },
+    label = { string = rem_label },
   })
 end
 
@@ -69,7 +78,18 @@ battery:subscribe({"forced", "routine", "power_source_change", "system_woke"}, f
     local info = parse_battery(batt_info)
     if not info then
       -- Desktop Macs report no battery; keep the widget out of the bar.
-      set_battery_visible(false)
+      if rendered.visible == false then return end
+      rendered.visible = false
+      sbar.begin_config()
+      if popup_open then
+        popup_open = false
+        battery:set({ drawing = false, popup = { drawing = false } })
+      else
+        battery:set({ drawing = false })
+      end
+      battery_bracket:set({ drawing = false })
+      battery_padding:set({ drawing = false })
+      sbar.end_config()
       return
     end
 
@@ -93,29 +113,57 @@ battery:subscribe({"forced", "routine", "power_source_change", "system_woke"}, f
       color = colors.red
     end
 
-    set_battery_visible(true)
-    battery:set({
-      icon = {
-        string = icon,
-        color = color
-      },
-      label = { string = string.format("%02d%%", charge) },
-    })
-    set_remaining_time(info)
+    local label = string.format("%02d%%", charge)
+    local rem_icon, rem_label = remaining_fields(info)
+    local visible_changed = rendered.visible ~= true
+    local battery_changed = visible_changed
+      or rendered.icon ~= icon
+      or rendered.color ~= color
+      or rendered.label ~= label
+    local remaining_changed = rendered.remaining_icon ~= rem_icon
+      or rendered.remaining_label ~= rem_label
+    if not battery_changed and not remaining_changed then return end
+
+    sbar.begin_config()
+    if battery_changed then
+      local update = {
+        icon = {
+          string = icon,
+          color = color,
+        },
+        label = { string = label },
+      }
+      if visible_changed then update.drawing = true end
+      battery:set(update)
+      if visible_changed then
+        battery_bracket:set({ drawing = true })
+        battery_padding:set({ drawing = true })
+      end
+      rendered.visible = true
+      rendered.icon = icon
+      rendered.color = color
+      rendered.label = label
+    end
+    if remaining_changed then
+      update_remaining_time(info)
+    end
+    sbar.end_config()
   end)
 end)
 
 battery:subscribe("mouse.clicked", function()
-  local opening = battery:query().popup.drawing == "off"
-  battery:set({ popup = { drawing = opening } })
-  if not opening then return end
+  popup_open = not popup_open
+  battery:set({ popup = { drawing = popup_open } })
+  if not popup_open then return end
 
   sbar.exec("pmset -g batt", function(batt_info)
     local info = parse_battery(batt_info)
-    if info then set_remaining_time(info) end
+    if info then update_remaining_time(info) end
   end)
 end)
 
 battery:subscribe("mouse.exited.global", function()
+  if not popup_open then return end
+  popup_open = false
   battery:set({ popup = { drawing = false } })
 end)

@@ -64,7 +64,7 @@ local volume_slider = sbar.add("slider", popup_width, {
     },
   },
   background = { color = colors.bg1, height = 2, y_offset = -20 },
-  click_script = 'osascript -e "set volume output volume $PERCENTAGE"'
+  click_script = "/opt/homebrew/bin/aerospace volume set $PERCENTAGE --no-gui"
 })
 
 local current_volume
@@ -83,9 +83,11 @@ volume_percent:subscribe("volume_change", function(env)
     icon = icons.volume._10
   end
 
+  sbar.begin_config()
   volume_icon:set({ label = icon })
   volume_percent:set({ label = string.format("%02d%%", volume) })
   volume_slider:set({ slider = { percentage = volume } })
+  sbar.end_config()
 end)
 
 local device_revision = 0
@@ -127,47 +129,66 @@ local function volume_toggle_details(env)
   local revision = device_revision
   popup_open = true
   volume_bracket:set({ popup = { drawing = true } })
+
+  local current
+  local available
+  local function render_devices()
+    if revision ~= device_revision or current == nil or available == nil then return end
+    local list = available
+    available = nil
+    local devices = {}
+    for device in string.gmatch(list, "[^\r\n]+") do
+      table.insert(devices, device)
+    end
+    if #devices == 0 then return end
+
+    sbar.begin_config()
+    for _, device in ipairs(devices) do
+      local color = current == device and colors.white or colors.grey
+      sbar.add("item", "volume.device." .. device_count, {
+        position = "popup." .. volume_bracket.name,
+        width = popup_width,
+        align = "center",
+        label = { string = device, color = color },
+        click_script = "SwitchAudioSource -s " .. shell.quote(device) .. " && sketchybar --set /volume.device\\.*/ label.color=" .. colors.grey .. " --set $NAME label.color=" .. colors.white,
+      })
+      device_count = device_count + 1
+    end
+    sbar.end_config()
+  end
+
   sbar.exec("SwitchAudioSource -c", function(result, exit_code)
     if revision ~= device_revision or exit_code ~= 0 or type(result) ~= "string" then return end
-    local current = result:gsub("[\r\n]+$", "")
-    sbar.exec("SwitchAudioSource -a -t output", function(available, list_exit_code)
-      if revision ~= device_revision or list_exit_code ~= 0 or type(available) ~= "string" then return end
-
-      for device in string.gmatch(available, '[^\r\n]+') do
-        local color = colors.grey
-        if current == device then
-          color = colors.white
-        end
-        sbar.add("item", "volume.device." .. device_count, {
-          position = "popup." .. volume_bracket.name,
-          width = popup_width,
-          align = "center",
-          label = { string = device, color = color },
-          click_script = "SwitchAudioSource -s " .. shell.quote(device) .. " && sketchybar --set /volume.device\\.*/ label.color=" .. colors.grey .. " --set $NAME label.color=" .. colors.white
-
-        })
-        device_count = device_count + 1
-      end
-    end)
+    current = result:gsub("[\r\n]+$", "")
+    render_devices()
+  end)
+  sbar.exec("SwitchAudioSource -a -t output", function(result, exit_code)
+    if revision ~= device_revision or exit_code ~= 0 or type(result) ~= "string" then return end
+    available = result
+    render_devices()
   end)
 end
 
--- A swipe fires many scroll events and each osascript takes about 0.15 s, so
--- concurrent read-modify-writes lost steps. volume_change (sent with the
--- forced update at startup) tracks the current level; scrolling accumulates
--- an absolute target and one osascript at a time applies the latest one.
+-- A swipe fires many scroll events faster than each CLI call finishes, so
+-- concurrent read-modify-writes would lose steps. volume_change (sent with
+-- the forced update at startup) tracks the current level; scrolling
+-- accumulates an absolute target and one command at a time applies the latest.
 local target_volume
 local in_flight_volume
 
 local function apply_target_volume()
   if in_flight_volume or target_volume == nil then return end
+  local volume = math.floor(target_volume + 0.5)
   in_flight_volume = target_volume
   target_volume = nil
-  sbar.exec(string.format('osascript -e "set volume output volume %g"', in_flight_volume), function()
-    current_volume = in_flight_volume
-    in_flight_volume = nil
-    apply_target_volume()
-  end)
+  sbar.exec(
+    string.format("/opt/homebrew/bin/aerospace volume set %d --no-gui", volume),
+    function()
+      current_volume = volume
+      in_flight_volume = nil
+      apply_target_volume()
+    end
+  )
 end
 
 local function volume_scroll(env)

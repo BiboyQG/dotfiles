@@ -35,7 +35,7 @@ persistent-workspaces = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']
     alt-shift-k = 'move up'
     alt-shift-l = 'move right'
 
-    alt-shift-m = '''exec-and-forget window_id="$(/opt/homebrew/bin/aerospace list-windows --focused --format '%{window-id}')" && /opt/homebrew/bin/aerospace workspace-back-and-forth && workspace="$(/opt/homebrew/bin/aerospace list-workspaces --focused)" && /opt/homebrew/bin/aerospace move-node-to-workspace --window-id "$window_id" --focus-follows-window "$workspace" && exec /opt/homebrew/bin/sketchybar --trigger aerospace_windows_change IMMEDIATE=1'''
+    alt-shift-m = '''exec-and-forget out="$(/opt/homebrew/bin/aerospace eval 'list-windows --focused --format %{window-id} && workspace-back-and-forth && list-workspaces --focused')" && /opt/homebrew/bin/aerospace move-node-to-workspace --window-id "${out%%$'\n'*}" --focus-follows-window "${out##*$'\n'}" && exec /opt/homebrew/bin/sketchybar --trigger aerospace_windows_change IMMEDIATE=1'''
     alt-shift-p = ['move-node-to-workspace --focus-follows-window --wrap-around prev', 'exec-and-forget exec /opt/homebrew/bin/sketchybar --trigger aerospace_windows_change IMMEDIATE=1']
     alt-shift-n = ['move-node-to-workspace --focus-follows-window --wrap-around next', 'exec-and-forget exec /opt/homebrew/bin/sketchybar --trigger aerospace_windows_change IMMEDIATE=1']
 

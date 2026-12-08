@@ -32,9 +32,13 @@ end
 sbar.add("event", "aerospace_workspace_change")
 sbar.add("event", "aerospace_windows_change")
 
-local function update_workspace_drawing(workspace)
-  local drawing = spaces_mode_visible
+local function workspace_drawing(workspace)
+  return spaces_mode_visible
     and (workspace_available[workspace] or workspace == focused_workspace)
+end
+
+local function update_workspace_drawing(workspace)
+  local drawing = workspace_drawing(workspace)
   if rendered[workspace] then
     if rendered[workspace].drawing == drawing then return end
     rendered[workspace].drawing = drawing
@@ -45,19 +49,30 @@ local function update_workspace_drawing(workspace)
 end
 
 local function set_selected(workspace, selected)
-  if rendered[workspace] then rendered[workspace].selected = selected end
+  local drawing = workspace_drawing(workspace)
+  local previous = rendered[workspace]
+  local drawing_changed = not previous or previous.drawing ~= drawing
+  if previous then
+    previous.selected = selected
+    previous.drawing = drawing
+  end
   spaces[workspace]:set({
+    drawing = drawing,
     icon = { highlight = selected },
     label = { highlight = selected },
     background = { border_color = selected and colors.black or colors.bg2 },
   })
   space_brackets[workspace]:set({
+    drawing = drawing,
     background = { border_color = selected and colors.grey or colors.bg2 },
   })
-  update_workspace_drawing(workspace)
+  if drawing_changed then
+    space_paddings[workspace]:set({ drawing = drawing })
+  end
 end
 
 local function parse_workspaces(rows)
+  if type(rows) ~= "table" then return nil end
   local displays = {}
   local display_ids = {}
   local found = 0
@@ -81,6 +96,7 @@ local function parse_workspaces(rows)
 end
 
 local function parse_windows(rows)
+  if type(rows) ~= "table" then return nil end
   local icons_by_workspace = {}
   local seen_apps_by_workspace = {}
 
@@ -153,7 +169,13 @@ update_spaces = function(windows_only)
       return
     end
 
-    local workspace_displays, queried_focus, display_count = parse_workspaces(results.workspaces.output)
+    local workspace_displays, queried_focus, display_count
+    if windows_only then
+      workspace_displays = cached_workspaces.displays
+      display_count = cached_workspaces.display_count
+    else
+      workspace_displays, queried_focus, display_count = parse_workspaces(results.workspaces.output)
+    end
     local icons_by_workspace = parse_windows(results.windows.output)
     if not workspace_displays or not icons_by_workspace then
       schedule_startup_retry()
@@ -166,13 +188,18 @@ update_spaces = function(windows_only)
       selected_workspace = focused_workspace
     end
     focused_workspace = selected_workspace
-    cached_workspaces = results.workspaces.output
+    if not windows_only then
+      cached_workspaces = {
+        displays = workspace_displays,
+        display_count = display_count,
+      }
+    end
 
     local config_opened = false
-    for _, workspace in ipairs(workspace_names) do
+    for index, workspace in ipairs(workspace_names) do
       local display = workspace_displays[workspace]
       local has_windows = #icons_by_workspace[workspace] > 0
-      local available = display_count > 1 or tonumber(workspace) <= 6 or has_windows
+      local available = display_count > 1 or index <= 6 or has_windows
       local selected = workspace == selected_workspace
       local icon_line = has_windows and table.concat(icons_by_workspace[workspace]) or " —"
       workspace_available[workspace] = available
@@ -218,7 +245,7 @@ update_spaces = function(windows_only)
   end
 
   if windows_only then
-    results.workspaces = { output = cached_workspaces, ok = true }
+    results.workspaces = { ok = true }
     completed = 1
   else
     sbar.exec(
@@ -271,11 +298,15 @@ local function update_aerospace_windows(env)
 end
 
 local function update_space_windows()
+  focus_refresh_pending = false
   update_spaces(true)
   window_refresh_revision = window_refresh_revision + 1
   local revision = window_refresh_revision
   sbar.delay(0.1, function()
-    if revision == window_refresh_revision then update_spaces(true) end
+    if revision == window_refresh_revision then
+      focus_refresh_pending = false
+      update_spaces(true)
+    end
   end)
 end
 
@@ -287,6 +318,14 @@ local function update_workspace_focus(env)
   if not known_workspaces[previous_workspace] then previous_workspace = focused_workspace end
 
   focus_revision = focus_revision + 1
+  if next_workspace == focused_workspace
+    and (not previous_workspace or previous_workspace == next_workspace
+      or (rendered[previous_workspace] and not rendered[previous_workspace].selected))
+    and rendered[next_workspace] and rendered[next_workspace].selected
+    and rendered[next_workspace].drawing == workspace_drawing(next_workspace) then
+    return
+  end
+
   focused_workspace = next_workspace
   sbar.begin_config()
   if previous_workspace and previous_workspace ~= next_workspace then
