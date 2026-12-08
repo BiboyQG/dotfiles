@@ -12,5 +12,6 @@ if [[ -x /opt/homebrew/bin/brew ]]; then
 fi
 
 path=("$HOME/bin" "$HOME/.local/bin" $path)
+[[ -d "$HOME/.cargo/bin" ]] && path=("$HOME/.cargo/bin" $path)
 
 [[ -r "$HOME/.zprofile.local" ]] && source "$HOME/.zprofile.local"

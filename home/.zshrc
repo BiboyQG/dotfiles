@@ -9,14 +9,16 @@ fpath=(/opt/homebrew/share/zsh/site-functions $fpath)
 
 if [[ -r "$ZINIT_HOME/zinit.zsh" ]]; then
 	source "$ZINIT_HOME/zinit.zsh"
+	ZINIT[ZCOMPDUMP_PATH]="${ZDOTDIR:-$HOME}/.zcompdump-${ZSH_VERSION}"
 
 	ZSH_AUTOSUGGEST_MANUAL_REBIND=1
 	zinit light-mode depth=1 for \
-		zsh-users/zsh-syntax-highlighting \
 		zsh-users/zsh-completions \
-		zsh-users/zsh-autosuggestions \
 		Aloxaf/fzf-tab
 	zinit wait lucid for OMZL::git.zsh OMZP::git
+	zinit wait lucid light-mode depth=1 for \
+		atload"_zsh_autosuggest_start" zsh-users/zsh-autosuggestions \
+		zsh-users/zsh-syntax-highlighting
 else
 	print -u2 "zinit is not installed; rerun the dotfiles setup script"
 fi
@@ -28,7 +30,12 @@ autoload -Uz compinit
 	if [[ -f "$dump" && -z "$dump"(#qN.mh+24) ]]; then
 		compinit -C -d "$dump"
 	else
+		rm -f -- "$dump" "$dump.zwc"
 		compinit -d "$dump"
+	fi
+	if [[ -f "$dump" && ( ! -f "$dump.zwc" || "$dump" -nt "$dump.zwc" ) ]]; then
+		zcompile -U "$dump.$$.zwc" "$dump" && mv -f -- "$dump.$$.zwc" "$dump.zwc"
+		rm -f -- "$dump.$$.zwc"
 	fi
 }
 
@@ -63,21 +70,56 @@ _cached_init() {
 	shift
 	local cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/zsh"
 	local cache="$cache_dir/$tool-init.zsh"
-	local key="# ${commands[$tool]:A}"
+	local key="# v2 ${commands[$tool]:A}"
 	local stamp=""
+	local need_compile=0
 	[[ -r "$cache" ]] && IFS= read -r stamp <"$cache"
 	if [[ "$stamp" != "$key" ]]; then
-		mkdir -p -- "$cache_dir" \
-			&& { print -r -- "$key"; "$tool" "$@"; } >| "$cache.tmp.$$" \
-			&& mv -f -- "$cache.tmp.$$" "$cache"
+		local init_script
+		if init_script="$("$tool" "$@")" && mkdir -p -- "$cache_dir"; then
+			init_script="$key"$'\n'"$init_script"
+			if [[ "$tool" == starship ]]; then
+				() {
+					setopt localoptions extendedglob
+					local -a match mbegin mend
+					init_script="${init_script/(#b)($'\n'PROMPT2=)\"(\$\([^$'\n']##\))\"/${match[1]}${(qq)match[2]}}"
+				}
+			fi
+			if print -r -- "$init_script" >| "$cache.tmp.$$" \
+				&& mv -f -- "$cache.tmp.$$" "$cache"; then
+				need_compile=1
+			fi
+		fi
 		rm -f -- "$cache.tmp.$$"
 	fi
-	[[ -r "$cache" ]] && source "$cache"
+	if [[ -r "$cache" ]]; then
+		if (( need_compile )) || [[ ! -f "$cache.zwc" || "$cache" -nt "$cache.zwc" ]]; then
+			zcompile -U "$cache.$$.zwc" "$cache" && mv -f -- "$cache.$$.zwc" "$cache.zwc"
+			rm -f -- "$cache.$$.zwc"
+		fi
+		source "$cache"
+	fi
 }
 (( $+commands[starship] )) && _cached_init starship init zsh
 (( $+commands[zoxide] )) && _cached_init zoxide init --cmd cd zsh
+(( $+functions[fzf-tab-complete] )) && fzf_default_completion=fzf-tab-complete
 (( $+commands[fzf] )) && _cached_init fzf --zsh
-(( $+commands[direnv] )) && _cached_init direnv hook zsh
+if (( $+commands[direnv] )); then
+	_cached_init direnv hook zsh
+	if (( $+functions[_direnv_hook] )); then
+		functions -c _direnv_hook _direnv_hook_orig
+		_direnv_hook() {
+			if [[ -z "${DIRENV_DIR:-}" ]]; then
+				local dir="${PWD:A}"
+				while [[ ! -f "$dir/.envrc" ]]; do
+					[[ "$dir" == / || -z "$dir" ]] && return 0
+					dir="${dir:h}"
+				done
+			fi
+			_direnv_hook_orig "$@"
+		}
+	fi
+fi
 
 alias ll="eza -alh --icons=auto --color=always"
 alias s="fastfetch"
@@ -106,7 +148,3 @@ function y() {
 }
 
 export EDITOR="zed --wait"
-
-if [[ -r "$HOME/.cargo/env" ]]; then
-	source "$HOME/.cargo/env"
-fi
