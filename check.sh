@@ -39,6 +39,7 @@ CHECK_WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-check.XXXXXX")"
 CHECK_WORK_DIR="${CHECK_WORK_DIR:A}"
 ISOLATED_HOME="$CHECK_WORK_DIR/isolated-home"
 ISOLATED_TMP="$CHECK_WORK_DIR/tmp"
+SPEC_TMP="$CHECK_WORK_DIR/spec-tmp"
 ISOLATED_ZDOTDIR="$CHECK_WORK_DIR/zdotdir"
 STOW_CONFIG_HOME="$CHECK_WORK_DIR/stow-home"
 CANDIDATE_ROOT="$CHECK_WORK_DIR/candidate"
@@ -46,11 +47,13 @@ TEMP_GIT_INDEX="$CHECK_WORK_DIR/git-index"
 TEMP_GIT_OBJECTS="$CHECK_WORK_DIR/git-objects"
 REAL_GIT_INDEX_SNAPSHOT="$CHECK_WORK_DIR/real-git-index"
 TMUX_SOCKET="$CHECK_WORK_DIR/tmux.sock"
-TMUX_STARTED=0
+CLEANED_UP=0
+BACKGROUND_PIDS=()
 
 mkdir -p \
   "$ISOLATED_HOME" \
   "$ISOLATED_TMP" \
+  "$SPEC_TMP" \
   "$ISOLATED_ZDOTDIR" \
   "$STOW_CONFIG_HOME" \
   "$CANDIDATE_ROOT" \
@@ -68,14 +71,33 @@ ISOLATED_ENV=(
   "ZDOTDIR=$ISOLATED_ZDOTDIR"
 )
 
+kill_background_job() {
+  local pid="$1" child
+  for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+    kill_background_job "$child"
+  done
+  kill "$pid" >/dev/null 2>&1 || true
+}
+
 cleanup() {
-  if (( TMUX_STARTED )); then
+  (( CLEANED_UP )) && return 0
+  CLEANED_UP=1
+  local pid
+  for pid in "${BACKGROUND_PIDS[@]}"; do
+    kill_background_job "$pid"
+  done
+  for pid in "${BACKGROUND_PIDS[@]}"; do
+    wait "$pid" 2>/dev/null || true
+  done
+  if [[ -S "$TMUX_SOCKET" ]]; then
     env "${ISOLATED_ENV[@]}" tmux -S "$TMUX_SOCKET" \
       kill-server >/dev/null 2>&1 || true
   fi
   rm -rf -- "$CHECK_WORK_DIR"
 }
 trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 
 log() {
   printf "==> %s\n" "$*"
@@ -123,7 +145,7 @@ repo_files() {
   git ls-files -co --exclude-standard -- "$@"
 }
 
-for command in json5 lua luac rg stow tmux; do
+for command in jq json5 lua luac node rg ruby stow tmux; do
   require "$command"
 done
 
@@ -181,6 +203,35 @@ if env "${ISOLATED_ENV[@]}" PATH="$IP_FIXTURE_DIR:$PATH" IP_MOCK_SCENARIO=all_fa
   exit 1
 fi
 [[ "$(<"$IP_FIXTURE_DIR/stderr")" == "unable to determine public IPv4" ]]
+
+# The Python specs use separate temp dirs and lock files, and the SketchyBar
+# helper build writes only into $CHECK_WORK_DIR/helpers, so overlap both in the
+# background across the remaining checks and report their buffered output in
+# deterministic order before finishing.
+RUNTIME_SPECS=(
+  shell_syntax aerospace_resize zsh_completion zinit_update brew_bundle
+)
+typeset -A RUNTIME_SPEC_PIDS
+for spec in "${RUNTIME_SPECS[@]}"; do
+  TMPDIR="$SPEC_TMP" python3 "tests/${spec}_spec.py" "$ROOT" >"$CHECK_WORK_DIR/spec-$spec.log" 2>&1 &
+  RUNTIME_SPEC_PIDS[$spec]="$!"
+  BACKGROUND_PIDS+=("$!")
+done
+
+SKETCHYBAR_BUILD_LOG="$CHECK_WORK_DIR/sketchybar-helpers.log"
+(
+  export TMPDIR="$SPEC_TMP"
+  helper_bin_dir="$CHECK_WORK_DIR/helpers"
+  # Build with the shared helpers/common.mk flags that setup.sh deploys, plus
+  # -Werror, so the flags under test are the flags in use.
+  make -C home/.config/sketchybar/helpers/menus \
+    EXTRA_CFLAGS=-Werror BINDIR="$helper_bin_dir"
+  clang --analyze -std=c99 -Wall -Wextra \
+    -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-werror \
+    home/.config/sketchybar/helpers/menus/menus.c
+) >"$SKETCHYBAR_BUILD_LOG" 2>&1 &
+SKETCHYBAR_BUILD_PID="$!"
+BACKGROUND_PIDS+=("$SKETCHYBAR_BUILD_PID")
 
 log "Checking setup command-line behavior"
 # The runs below source setup.sh and replace its steps afterwards, so a guard
@@ -499,33 +550,14 @@ if rg 'pgrep -' setup.sh | rg -vqF 'pgrep -a -x "$1"'; then
 fi
 
 log "Checking Lua syntax"
+lua_files=()
 while IFS= read -r file; do
-  [[ -f "$file" ]] && luac -p "$file"
+  [[ -f "$file" ]] && lua_files+=("$file")
 done < <(repo_files '*.lua'; print -r -- home/.config/sketchybar/sketchybarrc)
+(( ${#lua_files[@]} )) && luac -p "${lua_files[@]}"
 
 log "Checking Lua runtime regression fixtures"
 lua tests/sketchybar_runtime_spec.lua "$ROOT"
-
-log "Checking shell runtime regression fixtures"
-# The specs use separate temp dirs and lock files, so they run in parallel;
-# their output is printed in a fixed order once all have finished.
-RUNTIME_SPECS=(
-  shell_syntax aerospace_resize zsh_completion zinit_update brew_bundle
-)
-typeset -A RUNTIME_SPEC_PIDS
-for spec in "${RUNTIME_SPECS[@]}"; do
-  python3 "tests/${spec}_spec.py" "$ROOT" >"$CHECK_WORK_DIR/$spec.log" 2>&1 &
-  RUNTIME_SPEC_PIDS[$spec]="$!"
-done
-runtime_spec_failed=0
-for spec in "${RUNTIME_SPECS[@]}"; do
-  wait "${RUNTIME_SPEC_PIDS[$spec]}" || runtime_spec_failed=1
-  cat "$CHECK_WORK_DIR/$spec.log"
-done
-if (( runtime_spec_failed )); then
-  printf "Runtime regression fixtures failed.\n" >&2
-  exit 1
-fi
 
 log "Checking TOML"
 toml_files=("${(@f)$(repo_files '*.toml')}")
@@ -542,10 +574,22 @@ for name in sys.argv[1:]:
 PY
 
 log "Checking JSON and JSONC"
-while IFS= read -r file; do
-  [[ -f "$file" ]] && json5 --validate "$file"
-done < <(repo_files '*.json' '*.jsonc')
-jq empty home/.config/lockime/rules.json
+json_files=("${(@f)$(repo_files '*.json' '*.jsonc')}")
+node -e '
+const fs = require("fs");
+const { createRequire } = require("module");
+const JSON5 = createRequire(fs.realpathSync(process.argv[1]))("json5");
+for (const file of process.argv.slice(2)) {
+  if (!file || !fs.existsSync(file) || !fs.statSync(file).isFile()) continue;
+  try {
+    JSON5.parse(fs.readFileSync(file, "utf8"));
+  } catch (err) {
+    console.error(`${file}: ${err.message}`);
+    process.exit(1);
+  }
+}
+' "$(command -v json5)" "${json_files[@]}"
+jq empty home/.claude/settings.json home/.config/lockime/rules.json
 
 log "Checking Brewfile"
 ruby - Brewfile <<'RUBY'
@@ -658,20 +702,11 @@ fi
 
 (( boundary_failed == 0 )) || exit 1
 
-assert_line "$(<"$worktree_leaf_plan")" "LINK .codex/AGENTS.md"
-assert_line "$(<"$worktree_leaf_plan")" "LINK .config/zed/keymap.json"
-assert_line "$(<"$worktree_leaf_plan")" "LINK .config/zed/settings.json"
-assert_line "$(<"$worktree_leaf_plan")" "LINK .gemini/config/rules/engineering.md"
-
-log "Building and analyzing SketchyBar helpers"
-helper_bin_dir="$CHECK_WORK_DIR/helpers"
-# Build with the shared helpers/common.mk flags that setup.sh deploys, plus
-# -Werror, so the flags under test are the flags in use.
-make -C home/.config/sketchybar/helpers/menus \
-  EXTRA_CFLAGS=-Werror BINDIR="$helper_bin_dir"
-clang --analyze -std=c99 -Wall -Wextra \
-  -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-werror \
-  home/.config/sketchybar/helpers/menus/menus.c
+worktree_leaf_plan_lines="$(cat "$worktree_leaf_plan")"
+assert_line "$worktree_leaf_plan_lines" "LINK .codex/AGENTS.md"
+assert_line "$worktree_leaf_plan_lines" "LINK .config/zed/keymap.json"
+assert_line "$worktree_leaf_plan_lines" "LINK .config/zed/settings.json"
+assert_line "$worktree_leaf_plan_lines" "LINK .gemini/config/rules/engineering.md"
 
 log "Checking patch whitespace"
 snapshot_git diff --cached --check HEAD -- :/
@@ -681,8 +716,15 @@ if (( RUN_LIVE_CHECKS )); then
     require "$command"
   done
 
-  log "Checking installed Kitty font faces"
-  python3 - home/.config/kitty/kitty.conf <<'PY'
+  source "$ROOT/lib/brew_bundle.zsh"
+  export HOMEBREW_NO_AUTO_UPDATE=1
+  # Missing packages fail the check; merely outdated ones are setup.sh's job.
+  export HOMEBREW_BUNDLE_NO_UPGRADE=1
+
+  typeset -A LIVE_CHECK_PIDS
+
+  (
+    python3 - home/.config/kitty/kitty.conf <<'PY'
 import shlex
 import subprocess
 import sys
@@ -763,72 +805,123 @@ if not symbol_families:
 for family in sorted(symbol_families):
     require_family(family)
 PY
+  ) >"$CHECK_WORK_DIR/live-kitty-fonts.log" 2>&1 &
+  LIVE_CHECK_PIDS[kitty_fonts]="$!"
+  BACKGROUND_PIDS+=("$!")
 
-  log "Checking live AeroSpace configuration"
-  # setup.sh's preflight already compares the active config with the
-  # repository copy and runs the strict dry-run reload. It defers both when
-  # AeroSpace is not running, which the live check treats as a failure.
-  # The aerospace CLI needs the real user session, so no ISOLATED_ENV here.
-  # -a: a kitty window opened by AeroSpace runs this check under AeroSpace.
-  pgrep -a -x AeroSpace >/dev/null || {
-    printf "AeroSpace is not running.\n" >&2
-    exit 1
-  }
-  zsh -fc 'source "$1"; preflight_aerospace_config' \
-    setup-aerospace "$ROOT/setup.sh"
-
-  log "Checking tmux configuration in an isolated live server"
-  installed_tmux_plugins="$HOME/.tmux/plugins"
-  [[ -x "$installed_tmux_plugins/tmux/catppuccin.tmux" ]] || {
-    printf "Installed Catppuccin tmux plugin is missing or not executable: %s\n" \
-      "$installed_tmux_plugins/tmux/catppuccin.tmux" >&2
-    exit 1
-  }
-  create_stow_target "$ISOLATED_HOME"
   (
-    cd "$ISOLATED_TMP"
-    env HOME="$STOW_CONFIG_HOME" LC_ALL=C \
-      stow --dir="$ROOT" --target="$ISOLATED_HOME" home
-  )
-  mkdir -p "$ISOLATED_HOME/.tmux"
-  ln -s "$installed_tmux_plugins" "$ISOLATED_HOME/.tmux/plugins"
-  tmux_config_output="$CHECK_WORK_DIR/tmux-config.out"
-  TMUX_STARTED=1
-  if ! env "${ISOLATED_ENV[@]}" tmux -S "$TMUX_SOCKET" \
-    -f /dev/null \
-    new-session -d -s dotfiles-check /usr/bin/tail -f /dev/null \
-    >"$tmux_config_output" 2>&1; then
-    sed 's/^/  /' "$tmux_config_output" >&2
-    exit 1
-  fi
-  if ! env "${ISOLATED_ENV[@]}" tmux -S "$TMUX_SOCKET" \
-    source-file "$ISOLATED_HOME/.tmux.conf" \
-    >>"$tmux_config_output" 2>&1; then
-    printf "tmux rejected the configuration:\n" >&2
-    sed 's/^/  /' "$tmux_config_output" >&2
-    exit 1
-  fi
-  [[ ! -s "$tmux_config_output" ]] || {
-    printf "tmux reported configuration diagnostics:\n" >&2
-    sed 's/^/  /' "$tmux_config_output" >&2
-    exit 1
-  }
-  [[ -z "$(env "${ISOLATED_ENV[@]}" tmux -S "$TMUX_SOCKET" show-options -gv status-left)" ]]
-  env "${ISOLATED_ENV[@]}" tmux -S "$TMUX_SOCKET" kill-server
-  TMUX_STARTED=0
+    # setup.sh's preflight already compares the active config with the
+    # repository copy and runs the strict dry-run reload. It defers both when
+    # AeroSpace is not running, which the live check treats as a failure.
+    # The aerospace CLI needs the real user session, so no ISOLATED_ENV here.
+    # -a: a kitty window opened by AeroSpace runs this check under AeroSpace.
+    pgrep -a -x AeroSpace >/dev/null || {
+      printf "AeroSpace is not running.\n" >&2
+      exit 1
+    }
+    zsh -fc 'source "$1"; preflight_aerospace_config' \
+      setup-aerospace "$ROOT/setup.sh"
+  ) >"$CHECK_WORK_DIR/live-aerospace.log" 2>&1 &
+  LIVE_CHECK_PIDS[aerospace]="$!"
+  BACKGROUND_PIDS+=("$!")
 
-  source "$ROOT/lib/brew_bundle.zsh"
-  export HOMEBREW_NO_AUTO_UPDATE=1
-  # Missing packages fail the check; merely outdated ones are setup.sh's job.
-  export HOMEBREW_BUNDLE_NO_UPGRADE=1
+  (
+    installed_tmux_plugins="$HOME/.tmux/plugins"
+    [[ -x "$installed_tmux_plugins/tmux/catppuccin.tmux" ]] || {
+      printf "Installed Catppuccin tmux plugin is missing or not executable: %s\n" \
+        "$installed_tmux_plugins/tmux/catppuccin.tmux" >&2
+      exit 1
+    }
+    create_stow_target "$ISOLATED_HOME"
+    (
+      cd "$ISOLATED_TMP"
+      env HOME="$STOW_CONFIG_HOME" LC_ALL=C \
+        stow --dir="$ROOT" --target="$ISOLATED_HOME" home
+    )
+    mkdir -p "$ISOLATED_HOME/.tmux"
+    ln -s "$installed_tmux_plugins" "$ISOLATED_HOME/.tmux/plugins"
+    tmux_config_output="$CHECK_WORK_DIR/tmux-config.out"
+    if ! env "${ISOLATED_ENV[@]}" tmux -S "$TMUX_SOCKET" \
+      -f /dev/null \
+      new-session -d -s dotfiles-check /usr/bin/tail -f /dev/null \
+      >"$tmux_config_output" 2>&1; then
+      sed 's/^/  /' "$tmux_config_output" >&2
+      exit 1
+    fi
+    if ! env "${ISOLATED_ENV[@]}" tmux -S "$TMUX_SOCKET" \
+      source-file "$ISOLATED_HOME/.tmux.conf" \
+      >>"$tmux_config_output" 2>&1; then
+      printf "tmux rejected the configuration:\n" >&2
+      sed 's/^/  /' "$tmux_config_output" >&2
+      exit 1
+    fi
+    [[ ! -s "$tmux_config_output" ]] || {
+      printf "tmux reported configuration diagnostics:\n" >&2
+      sed 's/^/  /' "$tmux_config_output" >&2
+      exit 1
+    }
+    [[ -z "$(env "${ISOLATED_ENV[@]}" tmux -S "$TMUX_SOCKET" show-options -gv status-left)" ]]
+    env "${ISOLATED_ENV[@]}" tmux -S "$TMUX_SOCKET" kill-server
+  ) >"$CHECK_WORK_DIR/live-tmux.log" 2>&1 &
+  LIVE_CHECK_PIDS[tmux]="$!"
+  BACKGROUND_PIDS+=("$!")
 
-  log "Checking live Brew bundle state"
-  bundle_cask_skip="$(brew_bundle_cask_skip)"
-  HOMEBREW_BUNDLE_CASK_SKIP="$bundle_cask_skip" \
-    brew bundle check --file="$ROOT/Brewfile" --verbose
+  (
+    bundle_cask_skip="$(brew_bundle_cask_skip)"
+    HOMEBREW_BUNDLE_CASK_SKIP="$bundle_cask_skip" \
+      brew bundle check --file="$ROOT/Brewfile" --verbose
+  ) >"$CHECK_WORK_DIR/live-brew-check.log" 2>&1 &
+  LIVE_CHECK_PIDS[brew_check]="$!"
+  BACKGROUND_PIDS+=("$!")
+
+  (
+    brew_bundle_report_extras "$ROOT/Brewfile"
+  ) >"$CHECK_WORK_DIR/live-brew-cleanup.log" 2>&1 &
+  LIVE_CHECK_PIDS[brew_cleanup]="$!"
+  BACKGROUND_PIDS+=("$!")
+fi
+
+log "Checking shell runtime regression fixtures"
+runtime_spec_failed=0
+for spec in "${RUNTIME_SPECS[@]}"; do
+  wait "${RUNTIME_SPEC_PIDS[$spec]}" || runtime_spec_failed=1
+  cat "$CHECK_WORK_DIR/spec-$spec.log"
+done
+if (( runtime_spec_failed )); then
+  printf "Runtime regression fixtures failed.\n" >&2
+  exit 1
+fi
+
+log "Building and analyzing SketchyBar helpers"
+sketchybar_build_failed=0
+wait "$SKETCHYBAR_BUILD_PID" || sketchybar_build_failed=1
+cat "$SKETCHYBAR_BUILD_LOG"
+if (( sketchybar_build_failed )); then
+  printf "SketchyBar helper build or static analysis failed.\n" >&2
+  exit 1
+fi
+
+if (( RUN_LIVE_CHECKS )); then
+  live_check_failed=0
+  for entry in \
+    "kitty_fonts:Checking installed Kitty font faces:live-kitty-fonts.log" \
+    "aerospace:Checking live AeroSpace configuration:live-aerospace.log" \
+    "tmux:Checking tmux configuration in an isolated live server:live-tmux.log" \
+    "brew_check:Checking live Brew bundle state:live-brew-check.log"; do
+    live_key="${entry%%:*}"
+    live_rest="${entry#*:}"
+    live_title="${live_rest%:*}"
+    live_log="${live_rest##*:}"
+    log "$live_title"
+    wait "${LIVE_CHECK_PIDS[$live_key]}" || live_check_failed=1
+    cat "$CHECK_WORK_DIR/$live_log"
+  done
 
   log "Reporting unmanaged Brew dependencies"
-  brew_bundle_report_extras "$ROOT/Brewfile" || BREW_AUDIT_INCOMPLETE=1
+  wait "${LIVE_CHECK_PIDS[brew_cleanup]}" || BREW_AUDIT_INCOMPLETE=1
+  cat "$CHECK_WORK_DIR/live-brew-cleanup.log"
+
+  (( live_check_failed == 0 )) || exit 1
 else
   printf "  Live font, AeroSpace, tmux, and Homebrew checks skipped; rerun with --live.\n"
 fi

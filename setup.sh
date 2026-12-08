@@ -594,7 +594,6 @@ setup_system_preferences() {
   defaults write com.apple.frameworks.diskimages skip-verify-remote -bool true
   defaults write com.apple.frameworks.diskimages auto-open-ro-root -bool true
   defaults write com.apple.frameworks.diskimages auto-open-rw-root -bool true
-  defaults write com.apple.finder OpenWindowForNewRemovableDisk -bool true
   defaults write com.apple.finder FXPreferredViewStyle -string "Nlsv"
   defaults write com.apple.finder WarnOnEmptyTrash -bool false
   defaults write com.apple.dock autohide -bool true
@@ -605,7 +604,7 @@ setup_system_preferences() {
   defaults write NSGlobalDomain TSMLanguageIndicatorEnabled -bool false
 
   local consumer
-  for consumer in Dock Finder SystemUIServer; do
+  for consumer in Dock Finder; do
     killall "$consumer" >/dev/null 2>&1 || true
   done
   info "Key repeat defaults take effect after the next login."
@@ -756,10 +755,13 @@ install_zinit() {
 
   local zinit_dir="${XDG_DATA_HOME:-$HOME/.local/share}/zinit/zinit.git"
   ensure_latest_git_checkout https://github.com/zdharma-continuum/zinit.git "$zinit_dir"
+  rm -f -- "$zinit_dir/zinit.zsh.zwc"
+  zsh -fc 'zcompile -U "$1"' zsh "$zinit_dir/zinit.zsh"
 }
 
 install_zsh_plugins() {
   log "Installing latest zsh plugins"
+  local zinit_dir="${XDG_DATA_HOME:-$HOME/.local/share}/zinit/zinit.git"
   local state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles"
   local update_log="$state_dir/zinit-update.log"
   local exit_code=0
@@ -768,7 +770,7 @@ install_zsh_plugins() {
   # stale upstream would otherwise fail the update), and retain diagnostics
   # even if zinit exits the child shell before returning to us.
   # `@zinit-scheduler burst` loads the deferred snippets so --clean keeps them.
-  zsh -c 'source "$HOME/.zshrc"; @zinit-scheduler burst; zinit delete --clean --yes; zinit update --all --no-pager' </dev/null \
+  zsh -c 'source "$HOME/.zshrc"; ZINIT[ZCOMPDUMP_PATH]="$HOME/.zcompdump-${ZSH_VERSION}"; @zinit-scheduler burst; zinit delete --clean --yes; zinit update --all --no-pager' </dev/null \
     >"$update_log" 2>&1 || exit_code=$?
   cat "$update_log"
   if ! zinit_update_succeeded "$update_log" "$exit_code" \
@@ -776,7 +778,7 @@ install_zsh_plugins() {
     printf "Zinit update failed verification; see %s\n" "$update_log" >&2
     return 1
   fi
-  zsh -c 'source "$HOME/.zshrc"; zinit cclear' </dev/null
+  zsh -fc 'source "$1"; zinit cclear' zsh "$zinit_dir/zinit.zsh" </dev/null
 }
 
 install_yazi_flavor() {
@@ -900,9 +902,8 @@ install_tmux_plugins() {
 }
 
 accept_xcode_license() {
-  log "Accepting Xcode license"
-
   if (( NEEDS_XCODE_LICENSE )); then
+    log "Accepting Xcode license"
     (( CAN_SUDO )) || ensure_sudo
     sudo_run xcodebuild -license accept
   fi

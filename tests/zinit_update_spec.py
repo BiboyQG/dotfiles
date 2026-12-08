@@ -75,4 +75,6 @@ with tempfile.TemporaryDirectory(prefix="dotfiles-zinit-spec-") as directory:
     ahead = git("commit-tree", "HEAD^{tree}", "-p", "HEAD", input="upstream\n")
     git("update-ref", "refs/remotes/origin/main", ahead)
     assert not verified(), "plugin behind fetched upstream passed postflight"
+    git("branch", "--unset-upstream")
+    assert not verified(), "plugin without upstream tracking branch passed postflight"
     print("zinit failure and postflight fixtures passed.")
