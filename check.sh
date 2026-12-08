@@ -875,6 +875,12 @@ PY
   BACKGROUND_PIDS+=("$!")
 
   (
+    brew_check_linkage
+  ) >"$CHECK_WORK_DIR/live-brew-linkage.log" 2>&1 &
+  LIVE_CHECK_PIDS[brew_linkage]="$!"
+  BACKGROUND_PIDS+=("$!")
+
+  (
     brew_bundle_report_extras "$ROOT/Brewfile"
   ) >"$CHECK_WORK_DIR/live-brew-cleanup.log" 2>&1 &
   LIVE_CHECK_PIDS[brew_cleanup]="$!"
@@ -907,7 +913,8 @@ if (( RUN_LIVE_CHECKS )); then
     "kitty_fonts:Checking installed Kitty font faces:live-kitty-fonts.log" \
     "aerospace:Checking live AeroSpace configuration:live-aerospace.log" \
     "tmux:Checking tmux configuration in an isolated live server:live-tmux.log" \
-    "brew_check:Checking live Brew bundle state:live-brew-check.log"; do
+    "brew_check:Checking live Brew bundle state:live-brew-check.log" \
+    "brew_linkage:Checking live Brew formula linkage:live-brew-linkage.log"; do
     live_key="${entry%%:*}"
     live_rest="${entry#*:}"
     live_title="${live_rest%:*}"

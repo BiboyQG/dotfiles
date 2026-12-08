@@ -57,3 +57,33 @@ brew_bundle_report_extras() {
   printf 'WARN: Optional Homebrew cleanup audit did not complete (exit %s).\n' "$exit_code" >&2
   return "$exit_code"
 }
+
+brew_check_linkage() {
+  local output line header="" printed=0 exit_code=0
+
+  # linkage lives in dev-cmd/, which otherwise turns on homebrew.devcmdrun in
+  # Homebrew's Git config; --test prints a header per keg even with --quiet.
+  output="$(HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_DEV_CMD_RUN=1 \
+    brew linkage --test </dev/null 2>&1)" || exit_code=$?
+  (( exit_code == 0 )) && return 0
+
+  if [[ -n "$output" ]]; then
+    for line in "${(@f)output}"; do
+      if [[ "$line" == "==> Checking "* && "$line" == *" linkage" ]]; then
+        header="$line"
+        continue
+      fi
+      [[ -z "$line" && -n "$header" ]] && continue
+      if [[ -n "$header" ]]; then
+        print -r -- "$header"
+        header=""
+      fi
+      print -r -- "$line"
+      printed=1
+    done >&2
+    if (( ! printed )); then
+      print -r -- "$output" >&2
+    fi
+  fi
+  return "$exit_code"
+}

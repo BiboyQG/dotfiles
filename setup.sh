@@ -646,6 +646,12 @@ install_brew_packages() {
   local bundle_cask_skip
   bundle_cask_skip="$(brew_bundle_cask_skip)"
   HOMEBREW_BUNDLE_CASK_SKIP="$bundle_cask_skip" brew bundle install --file="$DOTFILES_DIR/Brewfile"
+  # `brew bundle install` skips up-to-date Brewfile formulae without upgrading
+  # their non-Brewfile dependencies, which can leave older transitive formulae
+  # linked against a dylib SONAME that another upgrade just replaced.
+  HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ASK=1 brew upgrade --formula
+  log "Checking Homebrew formula linkage"
+  brew_check_linkage
 }
 
 link_dotfiles() {

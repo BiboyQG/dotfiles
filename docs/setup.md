@@ -22,7 +22,7 @@ Setup stops on a conflicting existing file instead of adopting it; move or merge
 
 1. Preflight before changing anything: Stow conflicts, `~/.zprofile`, the tmux plugin manifest, modified or foreign checkouts of zinit, Homebrew taps and tmux plugins, and strict validation of a running AeroSpace's configuration (a stopped AeroSpace is validated right after launch).
 2. Apply macOS defaults and NVRAM settings, unless `--skip-system-defaults` is given.
-3. Install Homebrew if missing, then install or upgrade the [Brewfile](../Brewfile) bundle (which taps third-party repositories and trusts tap-qualified entries). A Zed or Mos app that Homebrew did not install is kept, and the Mos cask is installed on a Mac Studio only (`check.sh --live` applies the same rule).
+3. Install Homebrew if missing, install or upgrade the [Brewfile](../Brewfile) bundle (which taps third-party repositories and trusts tap-qualified entries), upgrade any remaining outdated formulae (including transitive dependencies not listed directly in `Brewfile`), and verify dynamic library linkage across all installed formulae. A Zed or Mos app that Homebrew did not install is kept, and the Mos cask is installed on a Mac Studio only (`check.sh --live` applies the same rule).
 4. Link `home/` with Stow without adopting existing files, and create `~/.gitconfig` empty if it is missing.
 5. Install or update Claude Code, Codex CLI, and Antigravity CLI (official installers, `~/.local/bin`), zinit and the zsh plugins, kitty, the `zed` CLI link (`~/.local/bin/zed`), SbarLua and the SketchyBar menu helper (`~/.local/libexec/sketchybar`), the tmux plugins, and the pinned Yazi flavor; zsh and tmux plugins that are no longer declared are removed.
 6. Load the configuration in [`home/.config/lockime/rules.json`](../home/.config/lockime/rules.json) into LockIME and launch or relaunch it, reload AeroSpace's config in place (launching or relaunching it only when it is not running or its binary changed), then restart SketchyBar once AeroSpace responds, and check that each service responds.
@@ -49,7 +49,7 @@ Setup links [`home/.codex/AGENTS.md`](../home/.codex/AGENTS.md) into a real `~/.
 
 ## Validate changes
 
-`zsh check.sh` runs syntax and manifest checks, the fixtures in `check.sh` and `tests/`, strict C builds with static analysis, and isolated Stow simulations; it never installs or updates tools. `zsh check.sh --live` adds read-only checks of installed fonts, AeroSpace, an isolated tmux server, and the Homebrew bundle, and lists undeclared Brew dependencies without removing them. If that listing cannot finish, the run ends with `Required checks passed with warnings` instead of failing.
+`zsh check.sh` runs syntax and manifest checks, the fixtures in `check.sh` and `tests/`, strict C builds with static analysis, and isolated Stow simulations; it never installs or updates tools. `zsh check.sh --live` adds read-only checks of installed fonts, AeroSpace, an isolated tmux server, the Homebrew bundle, and dynamic library linkage across all installed Homebrew formulae, and lists undeclared Brew dependencies without removing them. If that listing cannot finish, the run ends with `Required checks passed with warnings` instead of failing.
 
 ## Troubleshooting
 
