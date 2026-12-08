@@ -28,6 +28,11 @@ local function fake_sbar()
     pushes = {},
     removed = {},
     generated = 0,
+    set_calls = 0,
+    config_depth = 0,
+    config_sets = 0,
+    begin_configs = 0,
+    end_configs = 0,
   }
 
   local function new_object(name, properties)
@@ -39,6 +44,10 @@ local function fake_sbar()
 
     function object:set(update)
       self.set_count = (self.set_count or 0) + 1
+      state.set_calls = state.set_calls + 1
+      if state.config_depth > 0 then
+        state.config_sets = state.config_sets + 1
+      end
       merge(self.properties, update)
     end
 
@@ -126,6 +135,20 @@ local function fake_sbar()
     table.insert(state.delays, callback)
   end
 
+  function sbar.begin_config()
+    expect(state.config_depth == 0, "nested begin_config")
+    state.config_depth = 1
+    state.config_sets = 0
+    state.begin_configs = state.begin_configs + 1
+  end
+
+  function sbar.end_config()
+    expect(state.config_depth == 1, "unmatched end_config")
+    expect(state.config_sets > 0, "empty config transaction")
+    state.config_depth = 0
+    state.end_configs = state.end_configs + 1
+  end
+
   function sbar.set(target, update)
     if target == "/menu\\..*/" then
       for name, object in pairs(state.objects) do
@@ -210,6 +233,12 @@ local function complete_full(state, workspaces, windows, workspace_exit, windows
   window_call.callback(windows, windows_exit or 0)
 end
 
+local function complete_windows(state, windows, windows_exit)
+  local window_call = state.execs[#state.execs]
+  expect(window_call.command:find("list%-windows") ~= nil, "expected window query")
+  window_call.callback(windows, windows_exit or 0)
+end
+
 local function test_spaces()
   local sbar, state = fake_sbar()
   sbar.add("item", "front_app", { drawing = true })
@@ -237,14 +266,15 @@ local function test_spaces()
 
   local before_create = #state.execs
   state.emit("space_windows_change")
-  expect(#state.execs == before_create + 2, "window create event did not refresh immediately")
-  expect(state.delay_seconds[#state.delay_seconds] == 0.2, "window retry delay is not 0.2 seconds")
-  complete_full(state, workspace_rows(true, "3"), {
+  expect(#state.execs == before_create + 1, "window create event did not run a windows-only refresh")
+  expect(state.delay_seconds[#state.delay_seconds] == 0.1, "window retry delay is not 0.1 seconds")
+  complete_windows(state, {
     { workspace = "2", ["app-name"] = "Arc" },
   })
   expect(state.objects["space.2"].properties.label.string == "A", "early create query changed last-good state")
   state.delays[#state.delays]()
-  complete_full(state, workspace_rows(true, "3"), {
+  expect(#state.execs == before_create + 2, "window create retry queried workspace topology")
+  complete_windows(state, {
     { workspace = "2", ["app-name"] = "Arc" },
     { workspace = "2", ["app-name"] = "kitty" },
   })
@@ -252,14 +282,15 @@ local function test_spaces()
 
   local before_close = #state.execs
   state.emit("space_windows_change")
-  expect(#state.execs == before_close + 2, "window close event did not refresh immediately")
-  complete_full(state, workspace_rows(true, "3"), {
+  expect(#state.execs == before_close + 1, "window close event did not run a windows-only refresh")
+  complete_windows(state, {
     { workspace = "2", ["app-name"] = "Arc" },
     { workspace = "2", ["app-name"] = "kitty" },
   })
   expect(state.objects["space.2"].properties.label.string == "AK", "early close query changed last-good state")
   state.delays[#state.delays]()
-  complete_full(state, workspace_rows(true, "3"), {
+  expect(#state.execs == before_close + 2, "window close retry queried workspace topology")
+  complete_windows(state, {
     { workspace = "2", ["app-name"] = "Arc" },
   })
   expect(state.objects["space.2"].properties.label.string == "A", "close retry left a stale Kitty icon")
@@ -267,20 +298,20 @@ local function test_spaces()
   local before_retry_revision = #state.execs
   state.emit("space_windows_change")
   local stale_window_delay = state.delays[#state.delays]
-  complete_full(state, workspace_rows(true, "3"), {
+  complete_windows(state, {
     { workspace = "2", ["app-name"] = "Arc" },
   })
   state.emit("space_windows_change")
   local latest_window_delay = state.delays[#state.delays]
-  complete_full(state, workspace_rows(true, "3"), {
+  complete_windows(state, {
     { workspace = "2", ["app-name"] = "Arc" },
   })
-  expect(#state.execs == before_retry_revision + 4, "window events started an unexpected query count")
+  expect(#state.execs == before_retry_revision + 2, "window events started an unexpected query count")
   stale_window_delay()
-  expect(#state.execs == before_retry_revision + 4, "stale window retry started a refresh")
+  expect(#state.execs == before_retry_revision + 2, "stale window retry started a refresh")
   latest_window_delay()
-  expect(#state.execs == before_retry_revision + 6, "latest window retry did not start one refresh")
-  complete_full(state, workspace_rows(true, "3"), {
+  expect(#state.execs == before_retry_revision + 3, "latest window retry did not start one refresh")
+  complete_windows(state, {
     { workspace = "2", ["app-name"] = "Arc" },
   })
 
@@ -312,7 +343,7 @@ local function test_spaces()
   state.emit("system_woke")
   state.emit("aerospace_windows_change")
   expect(#state.execs == in_flight_count, "full refreshes did not coalesce")
-  complete_full(state, workspace_rows(true, "4"), {})
+  complete_windows(state, {})
   expect(#state.execs == in_flight_count + 2, "coalesced rerun count is incorrect")
   complete_full(state, workspace_rows(true, "4"), {})
 
@@ -328,14 +359,29 @@ local function test_spaces()
   expect(state.objects["space.4"].properties.icon.highlight == false, "stale full focus won")
 
   local trigger_count = #state.triggers
+  local before_left_click = #state.execs
   state.emit_object("space.4", "mouse.clicked", { BUTTON = "left" })
   expect(#state.triggers == trigger_count, "left click emitted a duplicate trigger")
+  expect(#state.execs == before_left_click + 1, "left click did not run aerospace workspace")
+  expect(state.execs[#state.execs].callback == nil, "left click registered an unexpected callback")
+
   state.emit_object("space.4", "mouse.clicked", { BUTTON = "right" })
   expect(#state.triggers == trigger_count, "right click emitted a duplicate trigger")
+  local right_click_move = state.execs[#state.execs]
   expect(
-    state.execs[#state.execs].command == "/opt/homebrew/bin/aerospace move-node-to-workspace --focus-follows-window 4",
+    right_click_move.command == "/opt/homebrew/bin/aerospace move-node-to-workspace --focus-follows-window 4",
     "right-click move command is incorrect"
   )
+  local before_move_callback = #state.execs
+  right_click_move.callback("", 1)
+  expect(#state.execs == before_move_callback, "failed right-click move started a refresh")
+  expect(#state.triggers == trigger_count, "failed right-click move emitted a trigger")
+  right_click_move.callback("", 0)
+  expect(#state.triggers == trigger_count, "right-click move completion emitted a duplicate trigger")
+  expect(#state.execs == before_move_callback + 1, "right-click move did not start a windows-only refresh")
+  complete_windows(state, { { workspace = "4", ["app-name"] = "kitty" } })
+  expect(state.objects["space.4"].properties.label.string == "K", "right-click move did not refresh destination icons")
+  expect(state.begin_configs == state.end_configs and state.config_depth == 0, "unbalanced config transactions")
 end
 
 local function test_space_visibility()
@@ -442,22 +488,194 @@ local function test_focus_refresh()
   local windows = { { workspace = "1", ["app-name"] = "kitty" } }
   state.emit("forced")
   complete_full(state, workspace_rows(true, "1"), windows)
-  local initial_count = state.objects["space.1"].set_count
-  for _ = 1, 20 do state.emit("aerospace_windows_change") end
-  expect(#state.execs == 2, "focus burst queried before its debounce")
-  expect(#state.delays == 1, "focus burst created duplicate timers")
+  local initial_sets = state.set_calls
+  local initial_begins = state.begin_configs
+
+  -- A 20-event burst runs 1 immediate leading windows-only query, coalesces
+  -- the remaining 19 events into 1 trailing query after 0.1s, and ends its
+  -- re-armed cooldown cleanly with no extra query when idle.
+  for index = 1, 20 do
+    state.emit("aerospace_windows_change")
+    if index == 1 then
+      expect(#state.execs == 3, "idle focus event did not query immediately on the leading edge")
+      expect(#state.delays == 1 and state.delay_seconds[1] == 0.1, "leading focus event did not arm 0.1s cooldown")
+    end
+  end
+  expect(#state.execs == 3, "focus burst ran more than one leading query")
+  expect(#state.delays == 1, "focus burst created duplicate cooldown timers")
+  complete_windows(state, windows)
+  expect(#state.execs == 3, "completing leading query triggered an early trailing query during cooldown")
+  expect(state.set_calls == initial_sets and state.begin_configs == initial_begins, "unchanged leading refresh sent IPC")
+
   state.delays[1]()
-  expect(#state.execs == 3, "focus refresh queried workspace topology again")
-  state.execs[3].callback(windows, 0)
-  expect(state.objects["space.1"].set_count == initial_count, "unchanged state was redrawn")
+  expect(#state.execs == 4, "cooldown expiry did not run the coalesced trailing windows-only query")
+  expect(#state.delays == 2 and state.delay_seconds[2] == 0.1, "trailing refresh did not re-arm 0.1s cooldown")
+  complete_windows(state, windows)
+  expect(state.set_calls == initial_sets and state.begin_configs == initial_begins, "unchanged trailing refresh sent IPC")
+
+  state.delays[2]()
+  expect(#state.execs == 4 and #state.delays == 2, "idle re-armed cooldown started an extra query")
+
+  -- IMMEDIATE=1 bypasses an active cooldown, cancels a pending trailing focus
+  -- refresh, and invalidates the superseded cooldown timer.
+  state.emit("aerospace_windows_change")
+  expect(#state.execs == 5, "post-cooldown focus event did not run on the leading edge")
+  complete_windows(state, windows)
+  local stale_cooldown = state.delays[#state.delays]
+  state.emit("aerospace_windows_change")
+  expect(#state.execs == 5, "second focus event did not wait for cooldown")
 
   state.emit("aerospace_workspace_change", { FOCUSED = "2", PREV = "1" })
-  state.emit("aerospace_windows_change")
-  state.delays[2]()
-  state.execs[4].callback({ { workspace = "2", ["app-name"] = "kitty" } }, 0)
+  state.emit("aerospace_windows_change", { IMMEDIATE = "1" })
+  expect(#state.execs == 6, "IMMEDIATE=1 did not bypass active cooldown")
+  local immediate_cooldown = state.delays[#state.delays]
+  expect(state.delay_seconds[#state.delay_seconds] == 0.1, "IMMEDIATE=1 did not arm a fresh 0.1s cooldown")
+  complete_windows(state, { { workspace = "2", ["app-name"] = "kitty" } })
   expect(state.objects["space.1"].properties.label.string == " —", "move left a stale source icon")
   expect(state.objects["space.2"].properties.label.string == "K", "move missed the destination icon")
-  expect(state.objects["space.2"].properties.icon.highlight, "cached topology overwrote current focus")
+  expect(state.objects["space.2"].properties.icon.highlight == true, "cached topology overwrote current focus")
+
+  stale_cooldown()
+  expect(#state.execs == 6, "superseded cooldown timer fired a cancelled trailing refresh")
+  immediate_cooldown()
+  expect(#state.execs == 6, "IMMEDIATE=1 did not clear the pending trailing refresh")
+
+  -- Verify a stale cooldown timer cannot prematurely unlock an active cooldown
+  -- started by IMMEDIATE=1.
+  state.emit("aerospace_windows_change")
+  complete_windows(state, { { workspace = "2", ["app-name"] = "kitty" } })
+  local superseded_timer = state.delays[#state.delays]
+  state.emit("aerospace_windows_change", { IMMEDIATE = "1" })
+  complete_windows(state, { { workspace = "2", ["app-name"] = "kitty" } })
+  local active_timer = state.delays[#state.delays]
+  local after_immediate = #state.execs
+  superseded_timer()
+  state.emit("aerospace_windows_change")
+  expect(#state.execs == after_immediate, "stale timer unlocked active cooldown early")
+  active_timer()
+  expect(#state.execs == after_immediate + 1, "active cooldown did not flush trailing event")
+  complete_windows(state, { { workspace = "2", ["app-name"] = "kitty" } })
+  state.delays[#state.delays]()
+
+  -- FULL=1 runs a full topology + windows refresh immediately, bypassing an
+  -- active cooldown and cancelling any pending trailing focus refresh.
+  state.emit("aerospace_windows_change")
+  complete_windows(state, { { workspace = "2", ["app-name"] = "kitty" } })
+  local before_full_timer = state.delays[#state.delays]
+  state.emit("aerospace_windows_change")
+  local before_full_execs = #state.execs
+  state.emit("aerospace_windows_change", { FULL = "1" })
+  expect(#state.execs == before_full_execs + 2, "FULL=1 did not start a full topology + windows refresh")
+  local full_cooldown = state.delays[#state.delays]
+  complete_full(state, workspace_rows(false, "2"), { { workspace = "2", ["app-name"] = "kitty" } })
+  expect(state.objects["space.1"].properties.display == 2, "FULL=1 did not refresh monitor topology")
+  before_full_timer()
+  full_cooldown()
+  expect(#state.execs == before_full_execs + 2, "FULL=1 did not cancel the pending trailing refresh")
+
+  -- Right-click move in an active cooldown triggers an immediate windows_only
+  -- refresh on exit_code == 0 (and not on failure), cancels pending trailing
+  -- refresh, and emits zero sbar.trigger calls.
+  state.emit("aerospace_windows_change")
+  complete_windows(state, { { workspace = "2", ["app-name"] = "kitty" } })
+  local pre_click_timer = state.delays[#state.delays]
+  state.emit("aerospace_windows_change")
+  local triggers_before = #state.triggers
+  state.emit_object("space.3", "mouse.clicked", { BUTTON = "right" })
+  local failed_move = state.execs[#state.execs]
+  local after_move_exec = #state.execs
+  failed_move.callback("error", 1)
+  expect(#state.execs == after_move_exec, "non-zero right-click move started a refresh")
+  expect(#state.triggers == triggers_before, "non-zero right-click move emitted a trigger")
+
+  state.emit_object("space.3", "mouse.clicked", { BUTTON = "right" })
+  local ok_move = state.execs[#state.execs]
+  after_move_exec = #state.execs
+  ok_move.callback("", 0)
+  expect(#state.triggers == triggers_before, "successful right-click move emitted a trigger")
+  expect(#state.execs == after_move_exec + 1, "successful right-click move did not bypass cooldown with windows_only")
+  local click_cooldown = state.delays[#state.delays]
+  complete_windows(state, { { workspace = "3", ["app-name"] = "kitty" } })
+  expect(state.objects["space.3"].properties.label.string == "K", "right-click move refresh missed moved window")
+  pre_click_timer()
+  click_cooldown()
+  expect(#state.execs == after_move_exec + 1, "right-click move did not cancel pending trailing refresh")
+end
+
+local function test_space_batching_and_minimal_sets()
+  local _, state = fake_sbar()
+  dofile(sketchybar_root .. "/items/spaces.lua")
+
+  -- Before startup topology is cached, space_windows_change falls back to a
+  -- full topology + windows query (including on its 0.1s retry) and switches
+  -- to windows_only once topology succeeds.
+  state.emit("space_windows_change")
+  expect(#state.execs == 2, "uncached space_windows_change did not fall back to a full query")
+  expect(#state.delays == 1 and state.delay_seconds[1] == 0.1, "space_windows_change did not use a 0.1s retry")
+  complete_full(state, nil, nil, 1, 1)
+  expect(#state.delays == 2 and state.delay_seconds[2] == 1, "failed uncached query did not schedule startup retry")
+  state.delays[1]()
+  expect(#state.execs == 4, "uncached 0.1s retry did not run a full query")
+  complete_full(state, workspace_rows(true, "1"), { { workspace = "1", ["app-name"] = "Safari" } })
+  expect(state.begin_configs == 1 and state.end_configs == 1, "initial render was not batched into one transaction")
+
+  local before_cached_window_event = #state.execs
+  state.emit("space_windows_change")
+  expect(#state.execs == before_cached_window_event + 1, "cached space_windows_change queried topology again")
+  local cached_retry = state.delays[#state.delays]
+
+  -- Unchanged refresh sends zero set() calls and opens zero transactions.
+  local sets_before_noop = state.set_calls
+  local begins_before_noop = state.begin_configs
+  complete_windows(state, { { workspace = "1", ["app-name"] = "Safari" } })
+  expect(state.set_calls == sets_before_noop, "unchanged refresh called set()")
+  expect(state.begin_configs == begins_before_noop and state.end_configs == begins_before_noop, "unchanged refresh opened a transaction")
+
+  -- Icon-only change updates space.<N> inside one transaction while skipping
+  -- space_brackets and space_paddings.
+  local space1_sets = state.objects["space.1"].set_count
+  local bracket1_sets = state.brackets["space.1"].set_count
+  local padding1_sets = state.objects["space.padding.1"].set_count
+  cached_retry()
+  expect(#state.execs == before_cached_window_event + 2, "cached 0.1s retry queried topology again")
+  complete_windows(state, {
+    { workspace = "1", ["app-name"] = "Safari" },
+    { workspace = "1", ["app-name"] = "kitty" },
+  })
+  expect(state.objects["space.1"].properties.label.string == "SK", "icon-only refresh did not update label")
+  expect(state.objects["space.1"].set_count == space1_sets + 1, "icon-only refresh did not update space.1")
+  expect(state.brackets["space.1"].set_count == bracket1_sets, "icon-only refresh updated space_brackets")
+  expect(state.objects["space.padding.1"].set_count == padding1_sets, "icon-only refresh updated space_paddings")
+  expect(state.set_calls == sets_before_noop + 1, "icon-only refresh touched unexpected objects")
+  expect(state.begin_configs == begins_before_noop + 1 and state.end_configs == begins_before_noop + 1, "icon-only refresh did not batch cleanly")
+
+  -- When drawing changes too (single-screen workspace 7 gaining a window),
+  -- space.7, its bracket, and its padding all update in one transaction.
+  local space7_sets = state.objects["space.7"].set_count or 0
+  local bracket7_sets = state.brackets["space.7"].set_count or 0
+  local padding7_sets = state.objects["space.padding.7"].set_count or 0
+  local begins_before_ws7 = state.begin_configs
+  state.emit("aerospace_windows_change")
+  complete_windows(state, {
+    { workspace = "1", ["app-name"] = "Safari" },
+    { workspace = "1", ["app-name"] = "kitty" },
+    { workspace = "7", ["app-name"] = "Arc" },
+  })
+  expect(state.objects["space.7"].set_count == space7_sets + 1, "drawing change did not update space.7")
+  expect(state.brackets["space.7"].set_count == bracket7_sets + 1, "drawing change did not update space.7 bracket")
+  expect(state.objects["space.padding.7"].set_count == padding7_sets + 1, "drawing change did not update space.7 padding")
+  expect(state.begin_configs == begins_before_ws7 + 1 and state.end_configs == begins_before_ws7 + 1, "drawing change was not batched")
+
+  -- Focus and mode swaps each execute inside one balanced config transaction,
+  -- while an unknown workspace focus event opens zero transactions.
+  local begins_before_focus = state.begin_configs
+  state.emit("aerospace_workspace_change", { FOCUSED = "unknown", PREV = "1" })
+  expect(state.begin_configs == begins_before_focus, "invalid focus change opened a config transaction")
+  state.emit("aerospace_workspace_change", { FOCUSED = "2", PREV = "1" })
+  expect(state.begin_configs == begins_before_focus + 1 and state.end_configs == begins_before_focus + 1, "focus change was not batched")
+  state.emit("swap_menus_and_spaces")
+  expect(state.begin_configs == begins_before_focus + 2 and state.end_configs == begins_before_focus + 2, "swap_menus_and_spaces was not batched")
+  expect(state.config_depth == 0, "config transaction left open")
 end
 
 -- At login AeroSpace may not be listening yet; the bar retries its first
@@ -484,11 +702,14 @@ local function test_spaces_startup_retry()
   state.emit("forced")
   complete_full(state, nil, nil, 1, 1)
   expect(#state.delays == 2, "failure after the first success scheduled a retry")
+  local before_focus_execs = #state.execs
   state.emit("aerospace_windows_change")
-  expect(#state.delays == 3, "window event after startup did not use its own debounce")
-  state.delays[3]()
-  state.execs[#state.execs].callback(nil, 1)
+  expect(#state.execs == before_focus_execs + 1, "window event after startup did not query immediately")
+  expect(#state.delays == 3 and state.delay_seconds[3] == 0.1, "window event after startup did not arm 0.1s cooldown")
+  complete_windows(state, nil, 1)
   expect(#state.delays == 3, "failed cached refresh scheduled a startup retry")
+  state.delays[3]()
+  expect(#state.execs == before_focus_execs + 1 and #state.delays == 3, "idle cooldown scheduled an extra query")
 
   _, state = fake_sbar()
   dofile(sketchybar_root .. "/items/spaces.lua")
@@ -727,6 +948,7 @@ test_space_visibility()
 test_spaces_startup_retry()
 test_menus()
 test_focus_refresh()
+test_space_batching_and_minimal_sets()
 test_battery()
 test_volume()
 test_calendar()

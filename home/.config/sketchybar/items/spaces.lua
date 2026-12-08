@@ -16,7 +16,9 @@ local full_refresh_running = false
 local full_refresh_pending = false
 local pending_windows_only = true
 local window_refresh_revision = 0
-local focus_refresh_scheduled = false
+local focus_cooldown_active = false
+local focus_refresh_pending = false
+local focus_cooldown_revision = 0
 local cached_workspaces
 local rendered = {}
 local startup_retry_scheduled = false
@@ -166,6 +168,7 @@ update_spaces = function(windows_only)
     focused_workspace = selected_workspace
     cached_workspaces = results.workspaces.output
 
+    local config_opened = false
     for _, workspace in ipairs(workspace_names) do
       local display = workspace_displays[workspace]
       local has_windows = #icons_by_workspace[workspace] > 0
@@ -177,6 +180,10 @@ update_spaces = function(windows_only)
       local previous = rendered[workspace]
       if not previous or previous.display ~= display or previous.drawing ~= drawing
         or previous.selected ~= selected or previous.icon_line ~= icon_line then
+        if not config_opened then
+          sbar.begin_config()
+          config_opened = true
+        end
         rendered[workspace] = {
           display = display, drawing = drawing, selected = selected, icon_line = icon_line,
         }
@@ -190,17 +197,23 @@ update_spaces = function(windows_only)
           },
           background = { border_color = selected and colors.black or colors.bg2 },
         })
-        space_brackets[workspace]:set({
-          display = display,
-          drawing = drawing,
-          background = { border_color = selected and colors.grey or colors.bg2 },
-        })
-        space_paddings[workspace]:set({
-          display = display,
-          drawing = drawing,
-        })
+        if not previous or previous.display ~= display or previous.drawing ~= drawing
+          or previous.selected ~= selected then
+          space_brackets[workspace]:set({
+            display = display,
+            drawing = drawing,
+            background = { border_color = selected and colors.grey or colors.bg2 },
+          })
+        end
+        if not previous or previous.display ~= display or previous.drawing ~= drawing then
+          space_paddings[workspace]:set({
+            display = display,
+            drawing = drawing,
+          })
+        end
       end
     end
+    if config_opened then sbar.end_config() end
     finish()
   end
 
@@ -219,23 +232,50 @@ update_spaces = function(windows_only)
   )
 end
 
--- Focus events are only a fallback for window changes. Coalesce a burst and
--- reuse the display mapping until a topology event requests a full refresh.
-local function schedule_focus_refresh()
-  if focus_refresh_scheduled then return end
-  focus_refresh_scheduled = true
-  sbar.delay(0.2, function()
-    focus_refresh_scheduled = false
-    update_spaces(true)
+-- Run the first focus refresh immediately, then coalesce follow-up events into
+-- one trailing windows-only refresh per cooldown window unless bypassed.
+local function start_focus_cooldown()
+  focus_cooldown_active = true
+  focus_cooldown_revision = focus_cooldown_revision + 1
+  local revision = focus_cooldown_revision
+  sbar.delay(0.1, function()
+    if revision ~= focus_cooldown_revision then return end
+    focus_cooldown_active = false
+    if focus_refresh_pending then
+      focus_refresh_pending = false
+      update_spaces(true)
+      start_focus_cooldown()
+    end
   end)
 end
 
+local function update_aerospace_windows(env)
+  if env and env.FULL == "1" then
+    focus_refresh_pending = false
+    update_spaces(false)
+    start_focus_cooldown()
+    return
+  end
+  if env and env.IMMEDIATE == "1" then
+    focus_refresh_pending = false
+    update_spaces(true)
+    start_focus_cooldown()
+    return
+  end
+  if focus_cooldown_active then
+    focus_refresh_pending = true
+    return
+  end
+  update_spaces(true)
+  start_focus_cooldown()
+end
+
 local function update_space_windows()
-  update_spaces()
+  update_spaces(true)
   window_refresh_revision = window_refresh_revision + 1
   local revision = window_refresh_revision
-  sbar.delay(0.2, function()
-    if revision == window_refresh_revision then update_spaces() end
+  sbar.delay(0.1, function()
+    if revision == window_refresh_revision then update_spaces(true) end
   end)
 end
 
@@ -248,10 +288,12 @@ local function update_workspace_focus(env)
 
   focus_revision = focus_revision + 1
   focused_workspace = next_workspace
+  sbar.begin_config()
   if previous_workspace and previous_workspace ~= next_workspace then
     set_selected(previous_workspace, false)
   end
   set_selected(next_workspace, true)
+  sbar.end_config()
 end
 
 for index, workspace in ipairs(workspace_names) do
@@ -307,8 +349,20 @@ for index, workspace in ipairs(workspace_names) do
   })
 
   space:subscribe("mouse.clicked", function(env)
-    local op = (env.BUTTON == "right") and "move-node-to-workspace --focus-follows-window" or "workspace"
-    sbar.exec("/opt/homebrew/bin/aerospace " .. op .. " " .. workspace)
+    if env.BUTTON == "right" then
+      sbar.exec(
+        "/opt/homebrew/bin/aerospace move-node-to-workspace --focus-follows-window " .. workspace,
+        function(_, exit_code)
+          if exit_code == 0 then
+            focus_refresh_pending = false
+            update_spaces(true)
+            start_focus_cooldown()
+          end
+        end
+      )
+    else
+      sbar.exec("/opt/homebrew/bin/aerospace workspace " .. workspace)
+    end
   end)
 end
 
@@ -344,18 +398,20 @@ space_window_observer:subscribe({
   "forced",
   "system_woke",
 }, update_spaces)
-space_window_observer:subscribe("aerospace_windows_change", schedule_focus_refresh)
+space_window_observer:subscribe("aerospace_windows_change", update_aerospace_windows)
 space_window_observer:subscribe("space_windows_change", update_space_windows)
 space_window_observer:subscribe("aerospace_workspace_change", update_workspace_focus)
 
 spaces_indicator:subscribe("swap_menus_and_spaces", function(env)
   spaces_mode_visible = not spaces_mode_visible
+  sbar.begin_config()
   spaces_indicator:set({
     icon = spaces_mode_visible and icons.switch.on or icons.switch.off
   })
   for _, workspace in ipairs(workspace_names) do
     update_workspace_drawing(workspace)
   end
+  sbar.end_config()
 end)
 
 spaces_indicator:subscribe("mouse.entered", function(env)
