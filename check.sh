@@ -558,6 +558,7 @@ done < <(repo_files '*.lua'; print -r -- home/.config/sketchybar/sketchybarrc)
 
 log "Checking Lua runtime regression fixtures"
 lua tests/sketchybar_runtime_spec.lua "$ROOT"
+lua tests/app_icons_spec.lua "$ROOT"
 
 log "Checking TOML"
 toml_files=("${(@f)$(repo_files '*.toml')}")
@@ -810,6 +811,36 @@ PY
   BACKGROUND_PIDS+=("$!")
 
   (
+    stderr_file="$CHECK_WORK_DIR/sketchybar-font.stderr"
+    if ! lua - "$ROOT/home/.config/sketchybar/helpers/app_icons.lua" \
+      2>"$stderr_file" <<'LUA'; then
+local icons = dofile(assert(arg[1]))
+local function is_pua(glyph)
+  if type(glyph) ~= "string" or utf8.len(glyph) ~= 1 then return false end
+  local code = utf8.codepoint(glyph)
+  return (code >= 0xE000 and code <= 0xF8FF)
+    or (code >= 0xF0000 and code <= 0xFFFFD)
+    or (code >= 0x100000 and code <= 0x10FFFD)
+end
+assert(type(icons) == "table", "app_icons did not return a table")
+assert(icons.Default ~= ":default:", "Default fell back to :default:")
+assert(is_pua(icons.Default), "Default did not resolve to a PUA codepoint")
+assert(is_pua(icons.Antigravity), "Antigravity did not resolve to a PUA codepoint")
+assert(icons.Antigravity ~= icons.Default, "Antigravity resolved to Default")
+LUA
+      cat "$stderr_file" >&2
+      exit 1
+    fi
+    if [[ -s "$stderr_file" ]]; then
+      printf "app_icons.lua wrote unexpected stderr output:\n" >&2
+      cat "$stderr_file" >&2
+      exit 1
+    fi
+  ) >"$CHECK_WORK_DIR/live-sketchybar-font.log" 2>&1 &
+  LIVE_CHECK_PIDS[sketchybar_font]="$!"
+  BACKGROUND_PIDS+=("$!")
+
+  (
     # setup.sh's preflight already compares the active config with the
     # repository copy and runs the strict dry-run reload. It defers both when
     # AeroSpace is not running, which the live check treats as a failure.
@@ -911,6 +942,7 @@ if (( RUN_LIVE_CHECKS )); then
   live_check_failed=0
   for entry in \
     "kitty_fonts:Checking installed Kitty font faces:live-kitty-fonts.log" \
+    "sketchybar_font:Checking installed SketchyBar app font mapping:live-sketchybar-font.log" \
     "aerospace:Checking live AeroSpace configuration:live-aerospace.log" \
     "tmux:Checking tmux configuration in an isolated live server:live-tmux.log" \
     "brew_check:Checking live Brew bundle state:live-brew-check.log" \

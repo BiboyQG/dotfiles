@@ -1,315 +1,437 @@
-return {
-	["Live"] = ":ableton:",
-	["Adobe Bridge"] = ":adobe_bridge:",
-	["Affinity Designer"] = ":affinity_designer:",
-	["Affinity Designer 2"] = ":affinity_designer_2:",
-	["Affinity Photo"] = ":affinity_photo:",
-	["Affinity Photo 2"] = ":affinity_photo_2:",
-	["Affinity Publisher"] = ":affinity_publisher:",
-	["Affinity Publisher 2"] = ":affinity_publisher_2:",
-	["Airmail"] = ":airmail:",
-	["Alacritty"] = ":alacritty:",
-	["Alfred"] = ":alfred:",
-	["Android Messages"] = ":android_messages:",
-	["Android Studio"] = ":android_studio:",
-	["Anki"] = ":anki:",
-	["Anytype"] = ":anytype:",
-	["App Eraser"] = ":app_eraser:",
-	["App Store"] = ":app_store:",
-	["Arc"] = ":arc:",
-	["Arduino"] = ":arduino:",
-	["Arduino IDE"] = ":arduino:",
-	["Atom"] = ":atom:",
-	["Audacity"] = ":audacity:",
-	["Bambu Studio"] = ":bambu_studio:",
-	["MoneyMoney"] = ":bank:",
-	["Battle.net"] = ":battle_net:",
-	["Bear"] = ":bear:",
-	["BetterTouchTool"] = ":bettertouchtool:",
-	["Bilibili"] = ":bilibili:",
-	["哔哩哔哩"] = ":bilibili:",
-	["Bitwarden"] = ":bit_warden:",
-	["Blender"] = ":blender:",
-	["BluOS Controller"] = ":bluos_controller:",
-	["Calibre"] = ":book:",
-	["Brave Browser"] = ":brave_browser:",
-	["BusyCal"] = ":busycal:",
-	["Calculator"] = ":calculator:",
-	["Calculette"] = ":calculator:",
-	["Calendar"] = ":calendar:",
-	["日历"] = ":calendar:",
-	["Fantastical"] = ":calendar:",
-	["Cron"] = ":calendar:",
-	["Amie"] = ":calendar:",
-	["Calendrier"] = ":calendar:",
-	["Notion Calendar"] = ":calendar:",
-	["Caprine"] = ":caprine:",
-	["Amazon Chime"] = ":chime:",
-	["Citrix Workspace"] = ":citrix:",
-	["Citrix Viewer"] = ":citrix:",
-	["Claude"] = ":claude:",
-	["ClickUp"] = ":click_up:",
-	["Code"] = ":code:",
-	["Code - Insiders"] = ":code:",
-	["Cold Turkey Blocker"] = ":cold_turkey_blocker:",
-	["Color Picker"] = ":color_picker:",
-	["数码测色计"] = ":color_picker:",
-	["Copilot"] = ":copilot:",
-	["CotEditor"] = ":coteditor:",
-	["Creative Cloud"] = ":creative_cloud:",
-	["Cursor"] = ":cursor:",
-	["Cypress"] = ":cypress:",
-	["DataGrip"] = ":datagrip:",
-	["DataSpell"] = ":dataspell:",
-	["DaVinci Resolve"] = ":davinciresolve:",
-	["Deezer"] = ":deezer:",
-	["Default"] = ":default:",
-	["CleanMyMac X"] = ":desktop:",
-	["DEVONthink 3"] = ":devonthink3:",
-	["DingTalk"] = ":dingtalk:",
-	["钉钉"] = ":dingtalk:",
-	["阿里钉"] = ":dingtalk:",
-	["Discord"] = ":discord:",
-	["Discord Canary"] = ":discord:",
-	["Discord PTB"] = ":discord:",
-	["Docker"] = ":docker:",
-	["Docker Desktop"] = ":docker:",
-	["GrandTotal"] = ":dollar:",
-	["Receipts"] = ":dollar:",
-	["Double Commander"] = ":doublecmd:",
-	["Drafts"] = ":drafts:",
-	["draw.io"] = ":draw_io:",
-	["Dropbox"] = ":dropbox:",
-	["Element"] = ":element:",
-	["Emacs"] = ":emacs:",
-	["Evernote Legacy"] = ":evernote_legacy:",
-	["FaceTime"] = ":face_time:",
-	["FaceTime 通话"] = ":face_time:",
-	["Figma"] = ":figma:",
-	["Final Cut Pro"] = ":final_cut_pro:",
-	["Finder"] = ":finder:",
-	["访达"] = ":finder:",
-	["Firefox"] = ":firefox:",
-	["Firefox Developer Edition"] = ":firefox_developer_edition:",
-	["Firefox Nightly"] = ":firefox_developer_edition:",
-	["Folx"] = ":folx:",
-	["Fork"] = ":fork:",
-	["FreeTube"] = ":freetube:",
-	["Fusion"] = ":fusion:",
-	["System Preferences"] = ":gear:",
-	["System Settings"] = ":gear:",
-	["系统设置"] = ":gear:",
-	["Réglages Système"] = ":gear:",
-	["GitHub Desktop"] = ":git_hub:",
-	["Godot"] = ":godot:",
-	["GoLand"] = ":goland:",
-	["Chromium"] = ":google_chrome:",
-	["Google Chrome"] = ":google_chrome:",
-	["Google Chrome Canary"] = ":google_chrome:",
-	["Grammarly Editor"] = ":grammarly:",
-	["Home Assistant"] = ":home_assistant:",
-	["Hyper"] = ":hyper:",
-	["IntelliJ IDEA"] = ":idea:",
-	["IINA"] = ":iina:",
-	["Adobe Illustrator"] = ":illustrator:",
-	["Illustrator"] = ":illustrator:",
-	["Adobe InDesign"] = ":indesign:",
-	["InDesign"] = ":indesign:",
-	["Inkdrop"] = ":inkdrop:",
-	["Inkscape"] = ":inkscape:",
-	["Insomnia"] = ":insomnia:",
-	["Iris"] = ":iris:",
-	["iTerm"] = ":iterm:",
-	["iTerm2"] = ":iterm:",
-	["Jellyfin Media Player"] = ":jellyfin:",
-	["Joplin"] = ":joplin:",
-	["카카오톡"] = ":kakaotalk:",
-	["KakaoTalk"] = ":kakaotalk:",
-	["Kakoune"] = ":kakoune:",
-	["KeePassXC"] = ":kee_pass_x_c:",
-	["Keyboard Maestro"] = ":keyboard_maestro:",
-	["Keynote"] = ":keynote:",
-	["Keynote 讲演"] = ":keynote:",
-	["kitty"] = ":kitty:",
-	["League of Legends"] = ":league_of_legends:",
-	["LibreWolf"] = ":libre_wolf:",
-	["Adobe Lightroom"] = ":lightroom:",
-	["Lightroom Classic"] = ":lightroomclassic:",
-	["LINE"] = ":line:",
-	["Linear"] = ":linear:",
-	["LM Studio"] = ":lm_studio:",
-	["LocalSend"] = ":localsend:",
-	["Logic Pro"] = ":logicpro:",
-	["Logseq"] = ":logseq:",
-	["Canary Mail"] = ":mail:",
-	["HEY"] = ":mail:",
-	["Mail"] = ":mail:",
-	["Mailspring"] = ":mail:",
-	["MailMate"] = ":mail:",
-	["Superhuman"] = ":mail:",
-	["Spark"] = ":mail:",
-	["邮件"] = ":mail:",
-	["MAMP"] = ":mamp:",
-	["MAMP PRO"] = ":mamp:",
-	["Maps"] = ":maps:",
-	["Google Maps"] = ":maps:",
-	["Marta"] = ":marta:",
-	["Matlab"] = ":matlab:",
-	["Mattermost"] = ":mattermost:",
-	["Messages"] = ":messages:",
-	["信息"] = ":messages:",
-	["Nachrichten"] = ":messages:",
-	["Messenger"] = ":messenger:",
-	["Microsoft Edge"] = ":microsoft_edge:",
-	["Microsoft Excel"] = ":microsoft_excel:",
-	["Microsoft Outlook"] = ":microsoft_outlook:",
-	["Microsoft PowerPoint"] = ":microsoft_power_point:",
-	["Microsoft Remote Desktop"] = ":microsoft_remote_desktop:",
-	["Microsoft Teams"] = ":microsoft_teams:",
-	["Microsoft Teams (work or school)"] = ":microsoft_teams:",
-	["Microsoft Word"] = ":microsoft_word:",
-	["Min"] = ":min_browser:",
-	["Miro"] = ":miro:",
-	["MongoDB Compass"] = ":mongodb:",
-	["mpv"] = ":mpv:",
-	["Mullvad Browser"] = ":mullvad_browser:",
-	["Music"] = ":music:",
-	["音乐"] = ":music:",
-	["Musique"] = ":music:",
-	["Neovide"] = ":neovide:",
-	["neovide"] = ":neovide:",
-	["Neovim"] = ":neovim:",
-	["neovim"] = ":neovim:",
-	["nvim"] = ":neovim:",
-	["网易云音乐"] = ":netease_music:",
-	["Noodl"] = ":noodl:",
-	["Noodl Editor"] = ":noodl:",
-	["NordVPN"] = ":nord_vpn:",
-	["Notability"] = ":notability:",
-	["Notes"] = ":notes:",
-	["备忘录"] = ":notes:",
-	["Notion"] = ":notion:",
-	["Nova"] = ":nova:",
-	["Numbers"] = ":numbers:",
-	["Numbers 表格"] = ":numbers:",
-	["Obsidian"] = ":obsidian:",
-	["OBS"] = ":obsstudio:",
-	["OmniFocus"] = ":omni_focus:",
-	["1Password"] = ":one_password:",
-	["Open Video Downloader"] = ":open_video_downloader:",
-	["ChatGPT"] = ":openai:",
-	["OpenVPN Connect"] = ":openvpn_connect:",
-	["Opera"] = ":opera:",
-	["OrbStack"] = ":orbstack:",
-	["OrcaSlicer"] = ":orcaslicer:",
-	["Orion"] = ":orion:",
-	["Orion RC"] = ":orion:",
-	["Pages"] = ":pages:",
-	["Pages 文稿"] = ":pages:",
-	["Parallels Desktop"] = ":parallels:",
-	["Parsec"] = ":parsec:",
-	["Preview"] = ":preview:",
-	["预览"] = ":preview:",
-	["Skim"] = ":pdf_old:",
-	["zathura"] = ":pdf_old:",
-	["Aperçu"] = ":preview:",
-	["Pearcleaner"] = ":pearcleaner:",
-	["Phi"] = ":phi_browser:",
-	["Phi Canary"] = ":phi_browser:",
-	["Phoenix Slides"] = ":phoenix_slides:",
-	["Adobe Photoshop"] = ":photoshop:",
-	["PhpStorm"] = ":php_storm:",
-	["Pi-hole Remote"] = ":pihole:",
-	["Pine"] = ":pine:",
-	["Plex"] = ":plex:",
-	["Plexamp"] = ":plexamp:",
-	["Podcasts"] = ":podcasts:",
-	["播客"] = ":podcasts:",
-	["PomoDone App"] = ":pomodone:",
-	["Postman"] = ":postman:",
-	["Proton Mail"] = ":proton_mail:",
-	["Proton Mail Bridge"] = ":proton_mail:",
-	["PrusaSlicer"] = ":prusaslicer:",
-	["SuperSlicer"] = ":prusaslicer:",
-	["PyCharm"] = ":pycharm:",
-	["QQ"] = ":qq:",
-	["QQ音乐"] = ":qqmusic:",
-	["QQMusic"] = ":qqmusic:",
-	["Quantumult X"] = ":quantumult_x:",
-	["qutebrowser"] = ":qute_browser:",
-	["Raindrop.io"] = ":raindrop_io:",
-	["Reeder"] = ":reeder5:",
-	["Reminders"] = ":reminders:",
-	["提醒事项"] = ":reminders:",
-	["Rappels"] = ":reminders:",
-	["Replit"] = ":replit:",
-	["Rider"] = ":rider:",
-	["JetBrains Rider"] = ":rider:",
-	["Rio"] = ":rio:",
-	["Royal TSX"] = ":royaltsx:",
-	["Safari"] = ":safari:",
-	["Safari浏览器"] = ":safari:",
-	["Safari Technology Preview"] = ":safari:",
-	["Sequel Ace"] = ":sequel_ace:",
-	["Sequel Pro"] = ":sequel_pro:",
-	["Setapp"] = ":setapp:",
-	["SF Symbols"] = ":sf_symbols:",
-	["Signal"] = ":signal:",
-	["sioyek"] = ":sioyek:",
-	["Sketch"] = ":sketch:",
-	["Skype"] = ":skype:",
-	["Slack"] = ":slack:",
-	["Spark Desktop"] = ":spark:",
-	["Spotify"] = ":spotify:",
-	["Spotlight"] = ":spotlight:",
-	["Sublime Text"] = ":sublime_text:",
-	["superProductivity"] = ":super_productivity:",
-	["Tana"] = ":tana:",
-	["TeamSpeak 3"] = ":team_speak:",
-	["Telegram"] = ":telegram:",
-	["Terminal"] = ":terminal:",
-	["终端"] = ":terminal:",
-	["TextEdit"] = ":text:",
-	["Typora"] = ":text:",
-	["Microsoft To Do"] = ":things:",
-	["Things"] = ":things:",
-	["Thunderbird"] = ":thunderbird:",
-	["TickTick"] = ":tick_tick:",
-	["TIDAL"] = ":tidal:",
-	["Tiny RDM"] = ":tinyrdm:",
-	["Todoist"] = ":todoist:",
-	["Toggl Track"] = ":toggl_track:",
-	["Tor Browser"] = ":tor_browser:",
-	["Tower"] = ":tower:",
-	["Transmit"] = ":transmit:",
-	["Trello"] = ":trello:",
-	["Tweetbot"] = ":twitter:",
-	["Twitter"] = ":twitter:",
-	["UTM"] = ":utm:",
-	["MacVim"] = ":vim:",
-	["Vim"] = ":vim:",
-	["VimR"] = ":vim:",
-	["Vivaldi"] = ":vivaldi:",
-	["VLC"] = ":vlc:",
-	["VMware Fusion"] = ":vmware_fusion:",
-	["VSCodium"] = ":vscodium:",
-	["Warp"] = ":warp:",
-	["WebStorm"] = ":web_storm:",
-	["微信"] = ":wechat:",
-	["WeChat"] = ":wechat:",
-	["企业微信"] = ":wecom:",
-	["WeCom"] = ":wecom:",
-	["WezTerm"] = ":wezterm:",
-	["WhatsApp"] = ":whats_app:",
-	["‎WhatsApp"] = ":whats_app:",
-	["Xcode"] = ":xcode:",
-	["Yandex Music"] = ":yandex_music:",
-	["Yuque"] = ":yuque:",
-	["语雀"] = ":yuque:",
-	["Zed"] = ":zed:",
-	["Zen Browser"] = ":zen_browser:",
-	["Zeplin"] = ":zeplin:",
-	["zoom.us"] = ":zoom:",
-	["Zotero"] = ":zotero:",
-	["Zulip"] = ":zulip:",
+local json_null = function() end
+
+local simple_escapes = {
+  [0x22] = '"',
+  [0x5C] = "\\",
+  [0x2F] = "/",
+  [0x62] = "\b",
+  [0x66] = "\f",
+  [0x6E] = "\n",
+  [0x72] = "\r",
+  [0x74] = "\t",
 }
+
+local valid_sfnt_versions = {
+  [0x00010000] = true,
+  [0x4F54544F] = true,
+  [0x74727565] = true,
+  [0x74797031] = true,
+}
+
+local function skip_ws(text, pos)
+  local _, last = text:find("^[ \t\n\r]*", pos)
+  return last + 1
+end
+
+local function parse_string(text, pos)
+  local cursor = pos + 1
+  local parts
+  while true do
+    local match = text:find('["\\\0-\31]', cursor)
+    if not match then
+      return nil, "unterminated JSON string"
+    end
+    local byte = text:byte(match)
+    if byte == 0x22 then
+      if not parts then
+        return text:sub(cursor, match - 1), match + 1
+      end
+      if match > cursor then
+        parts[#parts + 1] = text:sub(cursor, match - 1)
+      end
+      return table.concat(parts), match + 1
+    end
+    if byte < 0x20 then
+      return nil, "unescaped control character in JSON string"
+    end
+    if not parts then parts = {} end
+    if match > cursor then
+      parts[#parts + 1] = text:sub(cursor, match - 1)
+    end
+    local esc = text:byte(match + 1)
+    local mapped = esc and simple_escapes[esc]
+    if mapped then
+      parts[#parts + 1] = mapped
+      cursor = match + 2
+    elseif esc == 0x75 then
+      local hex = text:sub(match + 2, match + 5)
+      if not hex:find("^%x%x%x%x$") then
+        return nil, "invalid \\u escape in JSON string"
+      end
+      local code = tonumber(hex, 16)
+      if code >= 0xDC00 and code <= 0xDFFF then
+        return nil, "unpaired low surrogate in JSON string"
+      end
+      if code >= 0xD800 and code <= 0xDBFF then
+        if text:sub(match + 6, match + 7) ~= "\\u" then
+          return nil, "unpaired high surrogate in JSON string"
+        end
+        local low_hex = text:sub(match + 8, match + 11)
+        if not low_hex:find("^%x%x%x%x$") then
+          return nil, "invalid surrogate \\u escape in JSON string"
+        end
+        local low = tonumber(low_hex, 16)
+        if low < 0xDC00 or low > 0xDFFF then
+          return nil, "unpaired high surrogate in JSON string"
+        end
+        code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
+        parts[#parts + 1] = utf8.char(code)
+        cursor = match + 12
+      else
+        parts[#parts + 1] = utf8.char(code)
+        cursor = match + 6
+      end
+    else
+      return nil, "invalid escape sequence in JSON string"
+    end
+  end
+end
+
+local function parse_number(text, pos)
+  local cursor = pos
+  if text:byte(cursor) == 0x2D then
+    cursor = cursor + 1
+  end
+  local first = text:byte(cursor)
+  if first == 0x30 then
+    cursor = cursor + 1
+    local next_byte = text:byte(cursor)
+    if next_byte and next_byte >= 0x30 and next_byte <= 0x39 then
+      return nil, "leading zero in JSON number"
+    end
+  elseif first and first >= 0x31 and first <= 0x39 then
+    local _, last = text:find("^[0-9]+", cursor)
+    cursor = last + 1
+  else
+    return nil, "invalid JSON number"
+  end
+
+  if text:byte(cursor) == 0x2E then
+    local _, last = text:find("^[0-9]+", cursor + 1)
+    if not last then
+      return nil, "missing fraction digits in JSON number"
+    end
+    cursor = last + 1
+  end
+
+  local exp = text:byte(cursor)
+  if exp == 0x65 or exp == 0x45 then
+    cursor = cursor + 1
+    local sign = text:byte(cursor)
+    if sign == 0x2B or sign == 0x2D then
+      cursor = cursor + 1
+    end
+    local _, last = text:find("^[0-9]+", cursor)
+    if not last then
+      return nil, "missing exponent digits in JSON number"
+    end
+    cursor = last + 1
+  end
+
+  local value = tonumber(text:sub(pos, cursor - 1))
+  if not value or value == math.huge or value == -math.huge then
+    return nil, "JSON number out of range"
+  end
+  return value, cursor
+end
+
+local parse_value
+
+local function parse_array(text, pos, depth)
+  if depth > 64 then return nil, "JSON nesting too deep" end
+  local cursor = skip_ws(text, pos + 1)
+  local result = {}
+  if text:byte(cursor) == 0x5D then
+    return result, cursor + 1
+  end
+  local index = 1
+  while true do
+    local value, next_pos = parse_value(text, cursor, depth + 1)
+    if value == nil then return nil, next_pos end
+    result[index] = value
+    index = index + 1
+    cursor = skip_ws(text, next_pos)
+    local sep = text:byte(cursor)
+    if sep == 0x5D then
+      return result, cursor + 1
+    end
+    if sep ~= 0x2C then
+      return nil, "expected ',' or ']' in JSON array"
+    end
+    cursor = skip_ws(text, cursor + 1)
+  end
+end
+
+local function parse_object(text, pos, depth)
+  if depth > 64 then return nil, "JSON nesting too deep" end
+  local cursor = skip_ws(text, pos + 1)
+  local result = {}
+  if text:byte(cursor) == 0x7D then
+    return result, cursor + 1
+  end
+  while true do
+    if text:byte(cursor) ~= 0x22 then
+      return nil, "expected string key in JSON object"
+    end
+    local key, after_key = parse_string(text, cursor)
+    if key == nil then return nil, after_key end
+    cursor = skip_ws(text, after_key)
+    if text:byte(cursor) ~= 0x3A then
+      return nil, "expected ':' in JSON object"
+    end
+    cursor = skip_ws(text, cursor + 1)
+    local value, next_pos = parse_value(text, cursor, depth + 1)
+    if value == nil then return nil, next_pos end
+    result[key] = value
+    cursor = skip_ws(text, next_pos)
+    local sep = text:byte(cursor)
+    if sep == 0x7D then
+      return result, cursor + 1
+    end
+    if sep ~= 0x2C then
+      return nil, "expected ',' or '}' in JSON object"
+    end
+    cursor = skip_ws(text, cursor + 1)
+  end
+end
+
+parse_value = function(text, pos, depth)
+  local byte = text:byte(pos)
+  if not byte then
+    return nil, "unexpected end of JSON"
+  end
+  if byte == 0x22 then
+    return parse_string(text, pos)
+  end
+  if byte == 0x7B then
+    return parse_object(text, pos, depth)
+  end
+  if byte == 0x5B then
+    return parse_array(text, pos, depth)
+  end
+  if byte == 0x2D or (byte >= 0x30 and byte <= 0x39) then
+    return parse_number(text, pos)
+  end
+  if byte == 0x74 and text:sub(pos, pos + 3) == "true" then
+    return true, pos + 4
+  end
+  if byte == 0x66 and text:sub(pos, pos + 4) == "false" then
+    return false, pos + 5
+  end
+  if byte == 0x6E and text:sub(pos, pos + 3) == "null" then
+    return json_null, pos + 4
+  end
+  return nil, "unexpected token in JSON"
+end
+
+local function decode_json(text)
+  if not utf8.len(text) then
+    return nil, "invalid UTF-8 in JSON payload"
+  end
+  local pos = skip_ws(text, 1)
+  local value, next_pos = parse_value(text, pos, 0)
+  if value == nil then return nil, next_pos end
+  if skip_ws(text, next_pos) <= #text then
+    return nil, "trailing garbage after JSON payload"
+  end
+  return value
+end
+
+local function read_font()
+  local candidates = {}
+  local home = os.getenv("HOME")
+  if home and home ~= "" then
+    candidates[#candidates + 1] = home .. "/Library/Fonts/sketchybar-app-font.ttf"
+  end
+  candidates[#candidates + 1] = "/Library/Fonts/sketchybar-app-font.ttf"
+
+  local last_err
+  for _, path in ipairs(candidates) do
+    local handle, open_err, open_code = io.open(path, "rb")
+    if handle then
+      local data, read_err = handle:read("a")
+      handle:close()
+      if not data then
+        return nil, string.format("failed to read %s: %s", path, read_err or "read error")
+      end
+      return data
+    end
+    local missing = open_code == 2
+      or (open_code == nil and (open_err == nil or open_err:find("No such file", 1, true) ~= nil))
+    if not missing then
+      return nil, string.format("failed to open %s: %s", path, open_err or "open error")
+    end
+    last_err = open_err or ("missing " .. path)
+  end
+  return nil, "font not found (" .. (last_err or "no search paths") .. ")"
+end
+
+local function extract_appm(data)
+  local file_len = #data
+  if file_len < 12 then
+    return nil, "truncated SFNT header"
+  end
+  local sfnt_version, num_tables = string.unpack(">I4I2", data, 1)
+  if not valid_sfnt_versions[sfnt_version] then
+    return nil, "invalid SFNT signature"
+  end
+  local dir_end = 12 + num_tables * 16
+  if dir_end > file_len then
+    return nil, "truncated SFNT table directory"
+  end
+
+  local meta_offset, meta_length
+  for index = 0, num_tables - 1 do
+    local tag, _, offset, length = string.unpack(">c4I4I4I4", data, 13 + index * 16)
+    if tag == "meta" then
+      meta_offset, meta_length = offset, length
+      break
+    end
+  end
+  if not meta_offset then
+    return nil, "missing meta table"
+  end
+  if meta_offset < dir_end or meta_offset + meta_length > file_len then
+    return nil, "meta table out of bounds"
+  end
+  if meta_length < 16 then
+    return nil, "truncated meta table header"
+  end
+
+  local meta_version, _, _, map_count = string.unpack(">I4I4I4I4", data, meta_offset + 1)
+  if meta_version ~= 1 then
+    return nil, "unsupported meta table version"
+  end
+  local records_end = 16 + map_count * 12
+  if records_end > meta_length or meta_offset + records_end > file_len then
+    return nil, "truncated meta data map directory"
+  end
+
+  for index = 0, map_count - 1 do
+    local rec_pos = meta_offset + 16 + index * 12 + 1
+    local tag, data_offset, data_length = string.unpack(">c4I4I4", data, rec_pos)
+    if tag == "APPM" then
+      if data_offset < records_end
+        or data_offset + data_length > meta_length
+        or meta_offset + data_offset + data_length > file_len then
+        return nil, "APPM data map out of bounds"
+      end
+      local start_pos = meta_offset + data_offset + 1
+      local end_pos = meta_offset + data_offset + data_length
+      return data:sub(start_pos, end_pos)
+    end
+  end
+  return nil, "missing APPM data map"
+end
+
+local function valid_scalar(codepoint)
+  return math.type(codepoint) == "integer"
+    and codepoint >= 0
+    and codepoint <= 0x10FFFF
+    and (codepoint < 0xD800 or codepoint > 0xDFFF)
+end
+
+local function build_lookup(payload)
+  if type(payload) ~= "table" or payload.version ~= 1 or type(payload.icons) ~= "table" then
+    return nil, "unsupported APPM schema"
+  end
+  if #payload.icons == 0 then
+    return nil, "no icons in APPM payload"
+  end
+
+  local icons = {}
+  local prefixes = {}
+  local seen_prefixes = {}
+  local default_glyph
+
+  for _, entry in ipairs(payload.icons) do
+    if type(entry) ~= "table" then
+      return nil, "invalid icon entry in APPM payload"
+    end
+    local ligature = entry[1]
+    local codepoint = entry[2]
+    local app_names = entry[3]
+    if type(ligature) ~= "string" or not valid_scalar(codepoint) then
+      return nil, "invalid icon entry in APPM payload"
+    end
+    local glyph = utf8.char(codepoint)
+    if not default_glyph and ligature == ":default:" then
+      default_glyph = glyph
+    end
+    if app_names ~= nil and app_names ~= json_null then
+      if type(app_names) ~= "table" or (next(app_names) ~= nil and app_names[1] == nil) then
+        return nil, "invalid appNames in APPM payload"
+      end
+      for _, name in ipairs(app_names) do
+        if type(name) ~= "string" then
+          return nil, "invalid app name in APPM payload"
+        end
+        if name:sub(-1) == "*" then
+          local prefix = name:sub(1, -2)
+          if prefix ~= "" and not seen_prefixes[prefix] then
+            seen_prefixes[prefix] = true
+            prefixes[#prefixes + 1] = {
+              prefix = prefix,
+              glyph = glyph,
+              order = #prefixes + 1,
+            }
+          end
+        elseif icons[name] == nil then
+          icons[name] = glyph
+        end
+      end
+    end
+  end
+
+  if icons.Default == nil then
+    icons.Default = default_glyph or ":default:"
+  end
+
+  if #prefixes > 0 then
+    table.sort(prefixes, function(a, b)
+      if #a.prefix ~= #b.prefix then return #a.prefix > #b.prefix end
+      return a.order < b.order
+    end)
+    setmetatable(icons, {
+      __index = function(_, key)
+        if type(key) ~= "string" then return nil end
+        for _, entry in ipairs(prefixes) do
+          if key:sub(1, #entry.prefix) == entry.prefix then
+            return entry.glyph
+          end
+        end
+        return nil
+      end,
+    })
+  end
+
+  return icons
+end
+
+local function warn_fallback(reason)
+  local clean = tostring(reason):gsub("[\r\n]+", " ")
+  io.stderr:write("sketchybar app_icons: " .. clean .. "\n")
+  return { Default = ":default:" }
+end
+
+local font_data, font_err = read_font()
+if not font_data then
+  return warn_fallback(font_err)
+end
+
+local appm_json, appm_err = extract_appm(font_data)
+if not appm_json then
+  return warn_fallback(appm_err)
+end
+
+local payload, json_err = decode_json(appm_json)
+if payload == nil then
+  return warn_fallback(json_err)
+end
+
+local icons, build_err = build_lookup(payload)
+if not icons then
+  return warn_fallback(build_err)
+end
+
+return icons
