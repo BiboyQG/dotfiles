@@ -31,7 +31,7 @@ side) and `r` reloads the configuration.
 
 ## Zed
 
-Zed ([keymap](../home/.config/zed/keymap.json)): `Ctrl+h/j/k/l` move focus spatially across the Threads Sidebar, left Agent / Terminal Thread panel, center editor, right Project Panel, and bottom terminal (`Ctrl+j` and `Ctrl+w` stay with the CLI inside an Agent Terminal Thread); `Ctrl+Shift+h/j/k/l` toggle the left, bottom, Threads Sidebar, and right docks, and `Ctrl+Shift+f` toggles all docks; `Ctrl+[` / `Ctrl+]` switch the previous / next editor tab, terminal tab, or thread; `Ctrl+w` closes the focused bottom terminal; `Space Space` opens the file finder in Vim Normal mode; in the Project Panel, `a`/`A`, `r`, `c`, `x`, `p`, `d`, `s`/`S` create, rename, copy, cut, paste, delete, and split, and in the Threads Sidebar, `t`, `a`, `r`, `d` open a Terminal Thread, create, rename, and archive threads.
+Zed ([keymap](../home/.config/zed/keymap.json)): `Ctrl+h/j/k/l` move focus spatially across the Threads Sidebar, left Agent / Terminal Thread panel, center editor, right Project Panel, and bottom terminal (`Ctrl+j`, `Ctrl+k`, and `Ctrl+w` stay with the CLI inside an Agent Terminal Thread); `Ctrl+Shift+h/j/k/l` toggle the left, bottom, Threads Sidebar, and right docks, and `Ctrl+Shift+f` toggles all docks; `Ctrl+[` / `Ctrl+]` switch the previous / next editor tab, terminal tab, or thread; `Ctrl+w` closes the focused bottom terminal; `Space Space` opens the file finder in Vim Normal mode; in the Project Panel, `a`/`A`, `r`, `c`, `x`, `p`, `d`, `s`/`S` create, rename, copy, cut, paste, delete, and split, and in the Threads Sidebar, `t`, `a`, `r`, `d` open a Terminal Thread, create, rename, and archive threads.
 
 ## Input sources
 
