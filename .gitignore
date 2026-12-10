@@ -1,4 +1,5 @@
 **/.DS_Store
 
+/.codex/
 /home/.codex/*
 !/home/.codex/AGENTS.md
