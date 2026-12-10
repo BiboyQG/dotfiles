@@ -15,8 +15,19 @@ fi
 
 path=("$HOME/bin" "$HOME/.local/bin" $path)
 [[ -d "$HOME/.cargo/bin" ]] && path=("$HOME/.cargo/bin" $path)
-[[ -n "${CONDA_PREFIX:-}" && -d "$CONDA_PREFIX/bin" ]] && path=("$CONDA_PREFIX/bin" $path)
-[[ -n "${VIRTUAL_ENV:-}" && -d "$VIRTUAL_ENV/bin" ]] && path=("$VIRTUAL_ENV/bin" $path)
-[[ -n "${DIRENV_DIR:-}" ]] && unset DIRENV_WATCHES
 
-[[ -r "$HOME/.zprofile.local" ]] && source "$HOME/.zprofile.local"
+if [[ -r "$HOME/.zprofile.local" ]]; then
+  source "$HOME/.zprofile.local"
+fi
+() {
+  if [[ -n "${CONDA_PREFIX:-}" && -d "$CONDA_PREFIX/bin" ]]; then
+    path=("$CONDA_PREFIX/bin" $path)
+  fi
+  if [[ -n "${VIRTUAL_ENV:-}" && -d "$VIRTUAL_ENV/bin" ]]; then
+    path=("$VIRTUAL_ENV/bin" $path)
+  fi
+  if [[ -n "${DIRENV_DIR:-}" ]]; then
+    unset DIRENV_WATCHES
+  fi
+  return "$1"
+} "$?"

@@ -12,7 +12,7 @@ Packages are declared in [Brewfile](../Brewfile); other installers are in [setup
 | Kitty               | official installer   | GPU-based terminal emulator                                                                                         |
 | Zsh                 | macOS                | Shell and interactive environment                                                                                   |
 | Starship            | `brew`               | Cross-shell prompt (`starship`)                                                                                     |
-| Zinit               | `git`                | Zsh plugin manager (`zinit`)                                                                                        |
+| Zsh plugins         | `git`                | `zsh-completions`, `fzf-tab`, `zsh-autosuggestions`, and `zsh-syntax-highlighting`                                  |
 | Node                | `brew`               | Node.js runtime (`node`, `npm`, `npx`)                                                                              |
 | Tmux                | `brew`               | Terminal multiplexer                                                                                                |
 | Sketchybar          | `brew`               | macOS status bar replacement                                                                                        |

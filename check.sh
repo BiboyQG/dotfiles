@@ -176,7 +176,7 @@ fi' ]] || {
 # $CHECK_WORK_DIR, so overlap them in the background across the foreground
 # checks and report their buffered output in deterministic order below.
 RUNTIME_SPECS=(
-  shell_syntax aerospace_resize zsh_completion zinit_update brew_bundle
+  shell_syntax aerospace_resize zsh_completion brew_bundle
 )
 typeset -A RUNTIME_SPEC_PIDS
 for spec in "${RUNTIME_SPECS[@]}"; do
@@ -601,7 +601,7 @@ run_setup_preflight() {
           preflight_git_checkout "$5"
           ;;
         github-checkout)
-          preflight_github_checkout "zdharma-continuum/zinit" "$5"
+          preflight_github_checkout "zsh-users/zsh-completions" "$5"
           ;;
         existing-checkouts)
           preflight_existing_git_checkouts
@@ -703,20 +703,42 @@ assert_setup_preflight stow-real reject \
   '../source/home/.config/kitty/kitty.conf' '--adopt not specified' \
   -- stow-real-conflict
 
-corrupt_checkout="$SETUP_FIXTURE_HOME/zinit.git"
+corrupt_checkout="$SETUP_FIXTURE_HOME/zsh-completions"
 mkdir -p "$corrupt_checkout/.git/objects"
 printf 'not-a-valid-head\n' >"$corrupt_checkout/.git/HEAD"
 assert_setup_preflight corrupt-git reject \
   "Could not inspect Git checkout $corrupt_checkout:" \
   -- git-checkout "$corrupt_checkout"
 
-wrong_origin_checkout="$SETUP_FIXTURE_HOME/wrong-zinit"
+wrong_origin_checkout="$SETUP_FIXTURE_HOME/wrong-zsh-completions"
 git init --quiet "$wrong_origin_checkout"
-printf '[remote "origin"]\n\turl = https://github.com/example/not-zinit.git\n' \
+printf '[remote "origin"]\n\turl = https://github.com/example/not-zsh-completions.git\n' \
   >>"$wrong_origin_checkout/.git/config"
 assert_setup_preflight wrong-origin reject \
-  "Unexpected origin for Git checkout zdharma-continuum/zinit at $wrong_origin_checkout: https://github.com/example/not-zinit.git" \
+  "Unexpected origin for Git checkout zsh-users/zsh-completions at $wrong_origin_checkout: https://github.com/example/not-zsh-completions.git" \
   -- github-checkout "$wrong_origin_checkout"
+
+zsh_plugins_root="$SETUP_FIXTURE_HOME/.local/share/zsh/plugins"
+for plugin_spec in \
+  "zsh-users/zsh-completions:zsh-completions" \
+  "Aloxaf/fzf-tab:fzf-tab" \
+  "zsh-users/zsh-autosuggestions:zsh-autosuggestions" \
+  "zsh-users/zsh-syntax-highlighting:zsh-syntax-highlighting"; do
+  plugin_repo="${plugin_spec%%:*}"
+  plugin_dir="$zsh_plugins_root/${plugin_spec#*:}"
+  mkdir -p "${plugin_dir:h}"
+  git init --quiet "$plugin_dir"
+  printf '[remote "origin"]\n\turl = https://github.com/%s.git\n' "$plugin_repo" \
+    >>"$plugin_dir/.git/config"
+done
+assert_setup_preflight valid-zsh-plugin-origins accept \
+  -- existing-checkouts
+git -C "$zsh_plugins_root/fzf-tab" remote set-url origin \
+  https://github.com/example/not-fzf-tab.git
+assert_setup_preflight wrong-zsh-plugin-origin reject \
+  "Unexpected origin for Git checkout Aloxaf/fzf-tab at $zsh_plugins_root/fzf-tab: https://github.com/example/not-fzf-tab.git" \
+  -- existing-checkouts
+rm -rf -- "$SETUP_FIXTURE_HOME/.local"
 
 wrong_tmux_checkout="$SETUP_FIXTURE_HOME/.tmux/plugins/tmux"
 mkdir -p "${wrong_tmux_checkout:h}"
@@ -841,11 +863,18 @@ mkdir -p "$IP_FIXTURE_DIR"
 cat >"$IP_FIXTURE_DIR/curl" <<'BASH'
 #!/bin/bash
 set -euo pipefail
+[[ "$*" == *"--connect-timeout 1"* && "$*" == *"--max-time 2"* ]] || exit 91
 url="${@: -1}"
 case "$IP_MOCK_SCENARIO:$url" in
   primary_success:https://api.ipify.org) printf '203.0.113.7\n' ;;
   fallback:https://api.ipify.org) printf '999.1.2.3\n' ;;
   fallback:https://ipv4.icanhazip.com) printf '198.51.100.17\n' ;;
+  leading_zero:https://api.ipify.org) printf '01.02.03.04\n' ;;
+  leading_zero:https://ipv4.icanhazip.com) printf '0.0.0.0\n' ;;
+  leading_zero:https://checkip.amazonaws.com) printf '198.51.100.23\n' ;;
+  invalid_ipv4:https://api.ipify.org) printf '0.0.0.0\n' ;;
+  invalid_ipv4:https://ipv4.icanhazip.com) printf '01.02.03.04\n' ;;
+  invalid_ipv4:https://checkip.amazonaws.com) printf '00.1.2.3\n' ;;
   *) exit 22 ;;
 esac
 BASH
@@ -853,11 +882,51 @@ chmod +x "$IP_FIXTURE_DIR/curl"
 
 [[ "$(env "${ISOLATED_ENV[@]}" PATH="$IP_FIXTURE_DIR:$PATH" IP_MOCK_SCENARIO=primary_success "$ROOT/home/bin/ip")" == "203.0.113.7" ]]
 [[ "$(env "${ISOLATED_ENV[@]}" PATH="$IP_FIXTURE_DIR:$PATH" IP_MOCK_SCENARIO=fallback "$ROOT/home/bin/ip")" == "198.51.100.17" ]]
-if env "${ISOLATED_ENV[@]}" PATH="$IP_FIXTURE_DIR:$PATH" IP_MOCK_SCENARIO=all_fail "$ROOT/home/bin/ip" >/dev/null 2>"$IP_FIXTURE_DIR/stderr"; then
-  printf "home/bin/ip succeeded when all endpoints failed.\n" >&2
+[[ "$(env "${ISOLATED_ENV[@]}" PATH="$IP_FIXTURE_DIR:$PATH" IP_MOCK_SCENARIO=leading_zero "$ROOT/home/bin/ip")" == "198.51.100.23" ]]
+for fail_scenario in all_fail invalid_ipv4; do
+  if env "${ISOLATED_ENV[@]}" PATH="$IP_FIXTURE_DIR:$PATH" IP_MOCK_SCENARIO="$fail_scenario" "$ROOT/home/bin/ip" >/dev/null 2>"$IP_FIXTURE_DIR/stderr"; then
+    printf "home/bin/ip succeeded for failing scenario: %s\n" "$fail_scenario" >&2
+    exit 1
+  fi
+  [[ "$(<"$IP_FIXTURE_DIR/stderr")" == "unable to determine public IPv4" ]]
+done
+
+log "Checking absolute path helper behavior"
+ABS_FIXTURE_DIR="$CHECK_WORK_DIR/abs-fixtures"
+mkdir -p "$ABS_FIXTURE_DIR/bin" "$ABS_FIXTURE_DIR/dir"
+: >"$ABS_FIXTURE_DIR/dir/target.txt"
+ln -s dir/target.txt "$ABS_FIXTURE_DIR/link.txt"
+cat >"$ABS_FIXTURE_DIR/bin/pbcopy" <<'BASH'
+#!/bin/bash
+set -euo pipefail
+if [[ "${ABS_PBCOPY_FAIL:-0}" == "1" ]]; then
+  printf 'pbcopy unavailable in headless session\n' >&2
   exit 1
 fi
-[[ "$(<"$IP_FIXTURE_DIR/stderr")" == "unable to determine public IPv4" ]]
+cat >"$ABS_COPIED_FILE"
+BASH
+chmod +x "$ABS_FIXTURE_DIR/bin/pbcopy"
+
+expected_abs="${ABS_FIXTURE_DIR:A}/dir/target.txt"
+abs_stdout="$(
+  cd "$ABS_FIXTURE_DIR"
+  env "${ISOLATED_ENV[@]}" PATH="$ABS_FIXTURE_DIR/bin:$PATH" \
+    ABS_COPIED_FILE="$ABS_FIXTURE_DIR/copied" \
+    "$ROOT/home/bin/abs" link.txt 2>"$ABS_FIXTURE_DIR/stderr-ok"
+)"
+[[ "$abs_stdout" == "$expected_abs" ]]
+[[ ! -s "$ABS_FIXTURE_DIR/stderr-ok" ]]
+[[ "$(<"$ABS_FIXTURE_DIR/copied")" == "$expected_abs" ]]
+(( $(wc -c <"$ABS_FIXTURE_DIR/copied") == ${#expected_abs} ))
+
+abs_fail_stdout="$(
+  cd "$ABS_FIXTURE_DIR"
+  env "${ISOLATED_ENV[@]}" PATH="$ABS_FIXTURE_DIR/bin:$PATH" \
+    ABS_PBCOPY_FAIL=1 \
+    "$ROOT/home/bin/abs" link.txt 2>"$ABS_FIXTURE_DIR/stderr-fail"
+)"
+[[ "$abs_fail_stdout" == "$expected_abs" ]]
+[[ "$(<"$ABS_FIXTURE_DIR/stderr-fail")" == "warning: pbcopy failed" ]]
 
 log "Checking setup command-line behavior"
 SETUP_CLI_POISON="$CHECK_WORK_DIR/setup-cli-poison"

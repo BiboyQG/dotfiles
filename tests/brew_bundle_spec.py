@@ -293,11 +293,11 @@ def check_install_and_setup_helpers(work: Path, mock_bin: Path) -> None:
         "zed-brew-stale",
         "zed-brew-custom",
         "services",
-        "codex-zinit",
+        "codex-zsh-plugins",
     ):
         (section / sub).mkdir()
 
-    mock_curl = section / "codex-zinit/bin/curl"
+    mock_curl = section / "codex-zsh-plugins/bin/curl"
     mock_curl.parent.mkdir(parents=True)
     write_executable(
         mock_curl,
@@ -399,54 +399,86 @@ print -r -- "$?" >{str(section / "services/rc")!r}
 
 (
   set -euo pipefail
-  export HOME={str(section / "codex-zinit")!r}
+  export HOME={str(section / "codex-zsh-plugins")!r}
   export CODEX_CALLS_FILE="$HOME/codex-calls"
   export ZDOTDIR="$HOME/zdotdir"
-  export XDG_DATA_HOME={str(section / "codex-zinit/xdg")!r}
-  export XDG_STATE_HOME={str(section / "codex-zinit/state")!r}
+  export XDG_DATA_HOME={str(section / "codex-zsh-plugins/xdg")!r}
+  export XDG_CACHE_HOME={str(section / "codex-zsh-plugins/cache")!r}
+  export XDG_STATE_HOME={str(section / "codex-zsh-plugins/state")!r}
   export PATH={str(mock_curl.parent)!r}":$PATH"
   [[ ! -e "$HOME/.docker/completions" ]]
   printf 'KEEP_ZPROFILE\n' >"$HOME/.zprofile"
-  printf 'source "$XDG_DATA_HOME/zinit/zinit.git/zinit.zsh"\n' >"$HOME/.zshrc"
   install_codex_cli
   [[ "$(<"$HOME/.zprofile")" == "KEEP_ZPROFILE" ]]
   [[ -x "$HOME/.local/bin/codex" && -d "$HOME/.codex" ]]
   install_codex_cli
   [[ "$(<"$HOME/.zprofile")" == "KEEP_ZPROFILE" ]]
-  mkdir -p "$XDG_DATA_HOME/zinit/zinit.git" \
-    "$XDG_DATA_HOME/zinit/plugins/zsh-users---zsh-syntax-highlighting/highlighters/main" \
+
+  mkdir -p \
+    "$XDG_DATA_HOME/zinit/zinit.git" \
+    "$XDG_CACHE_HOME/zinit" \
+    "$XDG_STATE_HOME/dotfiles" \
+    "$XDG_DATA_HOME/zsh/plugins/undeclared-plugin/.git" \
+    "$ZDOTDIR" \
     "$HOME/fpath"
+  : >"$XDG_DATA_HOME/zinit/zinit.git/zinit.zsh"
+  : >"$XDG_CACHE_HOME/zinit/stale-cache"
+  : >"$XDG_STATE_HOME/dotfiles/zinit-update.log"
+  : >"$XDG_DATA_HOME/zsh/plugins/.stale"
+  : >"$ZDOTDIR/.zcompdump-stale"
+  : >"$ZDOTDIR/.zcompdump-stale.zwc"
   for fn in compinit compdump compaudit compinstall; do
     ln -s "/usr/share/zsh/$ZSH_VERSION/functions/$fn" "$HOME/fpath/$fn"
   done
-  cat >"$XDG_DATA_HOME/zinit/zinit.git/zinit.zsh" <<'ZINIT'
-typeset -gA ZINIT
-() {{
-  [[ -n ${{ZINIT[_unset_key]}} ]] && :
-  [[ -n "" ]] && :
-}}
-@zinit-scheduler() {{ return 0; }}
-zinit() {{
-  () {{ [[ -n "" ]] && :; }}
-  return 0
-}}
-ZINIT
-  printf 'typeset -g ZSH_HIGHLIGHT_FIXTURE=1\n' \
-    >"$XDG_DATA_HOME/zinit/plugins/zsh-users---zsh-syntax-highlighting/highlighters/main/main-highlighter.zsh"
-  ensure_latest_git_checkout() {{ :; }}
-  install_zinit
-  [[ -f "$XDG_DATA_HOME/zinit/zinit.git/zinit.zsh.zwc" ]]
-  zcompile() {{ exit 99; }}
-  install_zinit
-  unset -f zcompile
-  zinit_update_succeeded() {{ return 0; }}
-  verify_zinit_checkouts() {{ return 0; }}
+  ensure_latest_git_checkout() {{
+    print -r -- "$1 -> $2" >>"$HOME/plugin-checkouts"
+    [[ -d "$2/.git" ]] && return 0
+    mkdir -p "$2/.git"
+    case "${{2:t}}" in
+      zsh-completions)
+        mkdir -p "$2/src"
+        printf '#compdef plugincmd\n_plugincmd() {{ :; }}\n' >"$2/src/_plugincmd"
+        ;;
+      fzf-tab)
+        mkdir -p "$2/lib/zsh-ls-colors"
+        printf 'typeset -g FZF_TAB_FIXTURE=1\n' >"$2/fzf-tab.zsh"
+        printf 'typeset -g FZF_TAB_LIB_FIXTURE=1\n' >"$2/lib/top-helper.zsh"
+        printf 'typeset -g FZF_TAB_LSCOLORS_FIXTURE=1\n' >"$2/lib/zsh-ls-colors/ls-colors.zsh"
+        ;;
+      zsh-autosuggestions)
+        mkdir -p "$2/src/strategies"
+        printf 'typeset -g ZSH_AUTOSUGGEST_FIXTURE=1\n' >"$2/zsh-autosuggestions.zsh"
+        printf 'typeset -g ZSH_AUTOSUGGEST_START_FIXTURE=1\n' >"$2/src/start.zsh"
+        printf 'typeset -g ZSH_AUTOSUGGEST_HIST_FIXTURE=1\n' >"$2/src/strategies/history.zsh"
+        ;;
+      zsh-syntax-highlighting)
+        mkdir -p "$2/highlighters/main"
+        printf 'typeset -g ZSH_HIGHLIGHT_ROOT_FIXTURE=1\n' >"$2/zsh-syntax-highlighting.zsh"
+        printf 'typeset -g ZSH_HIGHLIGHT_FIXTURE=1\n' >"$2/highlighters/main/main-highlighter.zsh"
+        ;;
+    esac
+  }}
   FPATH="$HOME/fpath" install_zsh_plugins
+  plugins_dir="$XDG_DATA_HOME/zsh/plugins"
+  [[ ! -e "$plugins_dir/undeclared-plugin" && ! -e "$plugins_dir/.stale" ]]
+  [[ ! -e "$XDG_DATA_HOME/zinit" && ! -e "$XDG_CACHE_HOME/zinit" ]]
+  [[ ! -e "$XDG_STATE_HOME/dotfiles/zinit-update.log" && ! -e "$XDG_STATE_HOME/dotfiles" ]]
+  [[ -f "$plugins_dir/fzf-tab/fzf-tab.zsh.zwc" ]]
+  [[ -f "$plugins_dir/fzf-tab/lib/top-helper.zsh.zwc" ]]
+  [[ -f "$plugins_dir/fzf-tab/lib/zsh-ls-colors/ls-colors.zsh.zwc" ]]
+  [[ -f "$plugins_dir/zsh-autosuggestions/zsh-autosuggestions.zsh.zwc" ]]
+  [[ -f "$plugins_dir/zsh-autosuggestions/src/start.zsh.zwc" ]]
+  [[ -f "$plugins_dir/zsh-autosuggestions/src/strategies/history.zsh.zwc" ]]
+  [[ -f "$plugins_dir/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh.zwc" ]]
+  [[ -f "$plugins_dir/zsh-syntax-highlighting/highlighters/main/main-highlighter.zsh.zwc" ]]
   dump="$ZDOTDIR/.zcompdump-$ZSH_VERSION"
+  [[ ! -e "$ZDOTDIR/.zcompdump-stale" && ! -e "$ZDOTDIR/.zcompdump-stale.zwc" ]]
   [[ -f "$dump" && -f "$dump.zwc" && ! -e "$HOME/.zcompdump-$ZSH_VERSION" ]]
-  [[ -f "$XDG_DATA_HOME/zinit/plugins/zsh-users---zsh-syntax-highlighting/highlighters/main/main-highlighter.zsh.zwc" ]]
-) >{str(section / "codex-zinit/out")!r} 2>{str(section / "codex-zinit/err")!r}
-print -r -- "$?" >{str(section / "codex-zinit/rc")!r}
+  [[ "$(<"$dump")" == *"_plugincmd"* ]]
+  zcompile() {{ exit 99; }}
+  FPATH="$HOME/fpath" install_zsh_plugins
+) >{str(section / "codex-zsh-plugins/out")!r} 2>{str(section / "codex-zsh-plugins/err")!r}
+print -r -- "$?" >{str(section / "codex-zsh-plugins/rc")!r}
 '''
 
     env = dict(
@@ -536,13 +568,23 @@ print -r -- "$?" >{str(section / "codex-zinit/rc")!r}
     ], svc_out
     assert "One or more required services failed postflight checks." in svc_err, svc_err
 
-    cz_rc, cz_out, cz_err, _ = read_case("codex-zinit")
+    cz_rc, cz_out, cz_err, _ = read_case("codex-zsh-plugins")
     assert cz_rc == 0 and cz_err == "", (cz_rc, cz_out, cz_err)
     assert "codex 0.fixture\n" in cz_out, cz_out
-    assert (section / "codex-zinit/codex-calls").read_text(encoding="utf-8").splitlines() == [
+    assert (section / "codex-zsh-plugins/codex-calls").read_text(encoding="utf-8").splitlines() == [
         "--version",
         "--version",
     ]
+    plugins_base = section / "codex-zsh-plugins/xdg/zsh/plugins"
+    expected_checkouts = [
+        f"https://github.com/zsh-users/zsh-completions.git -> {plugins_base / 'zsh-completions'}",
+        f"https://github.com/Aloxaf/fzf-tab.git -> {plugins_base / 'fzf-tab'}",
+        f"https://github.com/zsh-users/zsh-autosuggestions.git -> {plugins_base / 'zsh-autosuggestions'}",
+        f"https://github.com/zsh-users/zsh-syntax-highlighting.git -> {plugins_base / 'zsh-syntax-highlighting'}",
+    ]
+    assert (section / "codex-zsh-plugins/plugin-checkouts").read_text(
+        encoding="utf-8"
+    ).splitlines() == expected_checkouts * 2
 
 
 def check_hardened_helpers(work: Path, mock_bin: Path) -> None:
@@ -611,7 +653,7 @@ work="$2"
 (
   source "$1/setup.sh"
   export HOME="$work/parallel-home"
-  for step in install_claude_cli install_codex_cli install_agy_cli install_zsh_stack \
+  for step in install_claude_cli install_codex_cli install_agy_cli install_zsh_plugins \
     install_kitty install_zed_cli install_sketchybar_assets install_tmux_plugins install_yazi_flavor; do
     functions[$step]='[[ "$TMPDIR" == "$INSTALLER_WORK_DIR" ]]'
   done

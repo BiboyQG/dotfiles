@@ -10,7 +10,7 @@
     }
   },
   {
-    "context": "Editor && vim_mode == normal && !VimWaiting && !menu",
+    "context": "Editor && vim_mode == normal && vim_operator == none && !menu",
     "bindings": {
       "space space": "file_finder::Toggle"
     }
@@ -32,6 +32,7 @@
       "ctrl-l": "project_panel::ToggleFocus",
       "ctrl-[": "pane::ActivatePreviousItem",
       "ctrl-]": "pane::ActivateNextItem",
+      "ctrl-shift-k": "multi_workspace::ToggleWorkspaceSidebar",
       "ctrl-shift-f": "workspace::ToggleAllDocks"
     }
   },

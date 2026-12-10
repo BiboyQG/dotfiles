@@ -7,5 +7,5 @@ if [[ $# -ne 1 ]]; then
 fi
 
 abs_path="$(realpath -- "$1")"
-printf '%s' "$abs_path" | pbcopy
 printf '%s\n' "$abs_path"
+printf '%s' "$abs_path" | pbcopy 2>/dev/null || printf 'warning: pbcopy failed\n' >&2

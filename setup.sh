@@ -4,7 +4,12 @@ set -euo pipefail
 DOTFILES_DIR="${0:A:h}"
 source "$DOTFILES_DIR/lib/brew_bundle.zsh"
 source "$DOTFILES_DIR/lib/process_tree.zsh"
-source "$DOTFILES_DIR/lib/zinit_update.zsh"
+ZSH_PLUGINS=(
+  "zsh-users/zsh-completions:zsh-completions"
+  "Aloxaf/fzf-tab:fzf-tab"
+  "zsh-users/zsh-autosuggestions:zsh-autosuggestions"
+  "zsh-users/zsh-syntax-highlighting:zsh-syntax-highlighting"
+)
 SKIPPED=()
 SKIP_LOG_FILE=""
 CAN_SUDO=0
@@ -251,8 +256,13 @@ preflight_github_checkout() {
 
 preflight_existing_git_checkouts() {
   log "Checking existing dependency checkouts"
-  preflight_github_checkout "zdharma-continuum/zinit" \
-    "${XDG_DATA_HOME:-$HOME/.local/share}/zinit/zinit.git" || return 1
+  local plugins_dir="${XDG_DATA_HOME:-$HOME/.local/share}/zsh/plugins"
+  local spec repository name
+  for spec in "${ZSH_PLUGINS[@]}"; do
+    repository="${spec%%:*}"
+    name="${spec#*:}"
+    preflight_github_checkout "$repository" "$plugins_dir/$name" || return 1
+  done
   preflight_github_checkout "catppuccin/tmux" \
     "$HOME/.tmux/plugins/tmux" || return 1
 }
@@ -718,47 +728,61 @@ install_agy_cli() {
   "$HOME/.local/bin/agy" --version
 }
 
-install_zinit() {
-  log "Installing latest zinit"
-
-  local zinit_dir="${XDG_DATA_HOME:-$HOME/.local/share}/zinit/zinit.git"
-  ensure_latest_git_checkout https://github.com/zdharma-continuum/zinit.git "$zinit_dir"
-  if ! [[ "$zinit_dir/zinit.zsh.zwc" -nt "$zinit_dir/zinit.zsh" ]]; then
-    rm -f -- "$zinit_dir/zinit.zsh.zwc"
-    zcompile -U "$zinit_dir/zinit.zsh"
-  fi
-}
-
 install_zsh_plugins() {
   log "Installing latest zsh plugins"
+
   local data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
-  local zinit_dir="$data_dir/zinit/zinit.git"
+  local plugins_dir="$data_dir/zsh/plugins"
+  local cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}"
   local state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles"
-  local update_log="$state_dir/zinit-update.log"
-  local exit_code=0
-  mkdir -p "$state_dir"
-  # Source the declared plugin set, prune checkouts it no longer declares (a
-  # stale upstream would otherwise fail the update), and retain diagnostics
-  # even if zinit exits the child shell before returning to us.
-  # `@zinit-scheduler burst` loads the deferred snippets so --clean keeps them.
-  zsh -c 'source "$HOME/.zshrc"; @zinit-scheduler burst; zinit delete --clean --yes; zinit update --all --no-pager' </dev/null \
-    >"$update_log" 2>&1 || exit_code=$?
-  cat "$update_log"
-  if ! zinit_update_succeeded "$update_log" "$exit_code" \
-    || ! verify_zinit_checkouts "$data_dir/zinit/plugins" "$update_log"; then
-    printf "Zinit update failed verification; see %s\n" "$update_log" >&2
-    return 1
-  fi
+  local spec repository name entry file
+  local -A declared_plugins=()
+
+  mkdir -p "$plugins_dir"
+  for spec in "${ZSH_PLUGINS[@]}"; do
+    repository="${spec%%:*}"
+    name="${spec#*:}"
+    declared_plugins[$name]=1
+    ensure_latest_git_checkout "https://github.com/${repository}.git" \
+      "$plugins_dir/$name" || return 1
+  done
+
+  for entry in "$plugins_dir"/*(DN); do
+    (( ${+declared_plugins[${entry:t}]} )) || rm -rf -- "$entry"
+  done
+  rm -rf -- "$data_dir/zinit" "$cache_dir/zinit"
+  rm -f -- "$state_dir/zinit-update.log"
+  rmdir "$state_dir" 2>/dev/null || true
+
+  for file in \
+    "$plugins_dir"/fzf-tab/*.zsh(N) \
+    "$plugins_dir"/fzf-tab/lib/**/*.zsh(N) \
+    "$plugins_dir"/zsh-autosuggestions/zsh-autosuggestions.zsh(N) \
+    "$plugins_dir"/zsh-autosuggestions/src/**/*.zsh(N) \
+    "$plugins_dir"/zsh-syntax-highlighting/*.zsh(N) \
+    "$plugins_dir"/zsh-syntax-highlighting/highlighters/*/*.zsh(N); do
+    if ! [[ "$file.zwc" -nt "$file" ]]; then
+      if zcompile -U "$file.$$.zwc" "$file" \
+        && mv -f -- "$file.$$.zwc" "$file.zwc"; then
+        :
+      else
+        rm -f -- "$file.$$.zwc"
+        return 1
+      fi
+    fi
+  done
+
   zsh -fc '
+    set -euo pipefail
+    plugins_dir="$1"
     typeset -U fpath FPATH
+    if [[ -d "$plugins_dir/zsh-completions/src" ]]; then
+      fpath=("$plugins_dir/zsh-completions/src" $fpath)
+    fi
     fpath=(/opt/homebrew/share/zsh/site-functions $fpath)
     if [[ -d "$HOME/.docker/completions" ]]; then
       fpath=("$HOME/.docker/completions" $fpath)
     fi
-    source "$1" || exit 1
-    zinit cclear || exit 1
-    zinit creinstall -q zsh-users/zsh-completions || exit 1
-    set -euo pipefail
     dump_dir="${ZDOTDIR:-$HOME}"
     [[ -d "$dump_dir" ]] || mkdir -p "$dump_dir"
     dump="$dump_dir/.zcompdump-${ZSH_VERSION}"
@@ -771,20 +795,7 @@ install_zsh_plugins() {
       rm -f -- "$dump.$$.zwc"
       exit 1
     fi
-  ' zsh "$zinit_dir/zinit.zsh" </dev/null
-
-  local highlighter
-  for highlighter in "$data_dir"/zinit/plugins/zsh-users---zsh-syntax-highlighting/highlighters/*/*.zsh(N); do
-    if ! [[ "$highlighter.zwc" -nt "$highlighter" ]]; then
-      if zcompile -U "$highlighter.$$.zwc" "$highlighter" \
-        && mv -f -- "$highlighter.$$.zwc" "$highlighter.zwc"; then
-        :
-      else
-        rm -f -- "$highlighter.$$.zwc"
-        return 1
-      fi
-    fi
-  done
+  ' zsh "$plugins_dir" </dev/null
 }
 
 install_yazi_flavor() {
@@ -1138,11 +1149,6 @@ print_summary() {
   fi
 }
 
-install_zsh_stack() {
-  install_zinit
-  install_zsh_plugins
-}
-
 run_parallel_installers() {
   mkdir -p "$HOME/.local/bin"
   INSTALLER_WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-installers.XXXXXX")"
@@ -1152,7 +1158,7 @@ run_parallel_installers() {
     install_claude_cli
     install_codex_cli
     install_agy_cli
-    install_zsh_stack
+    install_zsh_plugins
     install_kitty
     install_zed_cli
     install_sketchybar_assets
