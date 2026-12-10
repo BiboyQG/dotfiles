@@ -1,5 +1,5 @@
 """Exercise resize hotkeys without moving any real AeroSpace windows."""
-import json
+import fcntl
 import os
 from pathlib import Path
 import select
@@ -13,56 +13,112 @@ import unittest
 
 ROOT = Path(sys.argv[1]).resolve()
 SCRIPT = ROOT / "home/.config/aerospace/scripts/resize-edge"
-MOCK = r'''#!/usr/bin/env python3
-import fcntl
-import json
-import os
-from pathlib import Path
-import sys
-import time
+SEP = "\x1f"
+MOCK = r'''#!/bin/zsh -df
+set -euo pipefail
+zmodload zsh/system zsh/zselect
 
-root = Path(os.environ["RESIZE_FIXTURE"])
-label = os.environ.get("RESIZE_LABEL", "single")
-args = sys.argv[1:]
-code = 0
-with (root / "state.json").open("r+") as handle:
-    fcntl.flock(handle, fcntl.LOCK_EX)
-    state = json.load(handle)
-    state["calls"].append({"label": label, "args": args, "focused": state["focused"]})
-    if args[0] == "list-windows":
-        if state["focused"] is not None:
-            print(state["focused"])
-    elif args[0] == "focus" and "--window-id" not in args:
-        if os.environ.get("RESIZE_BOUNDARY"):
-            code = 1
-        else:
-            state["focused"] = str(int(state["focused"]) + 1)
-    elif args[0] == "focus":
-        if os.environ.get("RESIZE_RESTORE_FAILURE"):
-            code = 7
-        else:
-            state["focused"] = args[-1]
-    elif args[0] == "resize":
-        code = 9 if os.environ.get("RESIZE_FAILURE") else 0
-    else:
-        raise AssertionError(args)
-    handle.seek(0)
-    json.dump(state, handle)
-    handle.truncate()
+root="$RESIZE_FIXTURE"
+label="${RESIZE_LABEL:-single}"
+sep=$'\x1f'
 
-pause = None
-if args[0] == "focus" and "--window-id" not in args and os.environ.get("RESIZE_PAUSE"):
-    pause = "probe"
-elif args[0] == "resize" and os.environ.get("RESIZE_PAUSE_RESIZE"):
-    pause = "resize"
-if pause:
-    (root / (pause + "-ready")).touch()
-    deadline = time.monotonic() + 10
-    while not (root / ("release-" + pause)).exists():
-        if time.monotonic() > deadline:
-            raise TimeoutError("fixture command was not released")
-        time.sleep(0.005)
-sys.exit(code)
+(( $# )) || exit 99
+zsystem flock -f lock_fd "$root/state.lock"
+print -r -- "${label}${sep}${(pj:\x1f:)@}" >> "$root/spawns"
+exec {lock_fd}>&-
+
+run_subcommand() {
+  if [[ "${1:-}" == "echo" ]]; then
+    shift
+    if [[ "${1:-}" == "--" ]]; then
+      shift
+    fi
+    print -r -- "$*"
+    return 0
+  fi
+
+  local code=0 pause="" focused="" has_window_id=false arg
+  for arg in "$@"; do
+    if [[ "$arg" == "--window-id" ]]; then
+      has_window_id=true
+      break
+    fi
+  done
+
+  zsystem flock -f lock_fd "$root/state.lock"
+  IFS= read -r focused < "$root/focused" || focused=""
+  print -r -- "${label}${sep}${focused}${sep}${(pj:\x1f:)@}" >> "$root/calls"
+
+  case "${1:-}" in
+    list-windows)
+      if [[ -n "$focused" ]]; then
+        print -r -- "$focused"
+      fi
+      ;;
+    focus)
+      if [[ "$has_window_id" == false ]]; then
+        if [[ -n "${RESIZE_BOUNDARY:-}" ]]; then
+          code=1
+        else
+          focused="$(( focused + 1 ))"
+          print -r -- "$focused" > "$root/focused"
+        fi
+        if [[ -n "${RESIZE_PAUSE:-}" ]]; then
+          pause="probe"
+        fi
+      else
+        if [[ -n "${RESIZE_RESTORE_FAILURE:-}" ]]; then
+          code=7
+        else
+          focused="${@: -1}"
+          print -r -- "$focused" > "$root/focused"
+        fi
+      fi
+      ;;
+    resize)
+      if [[ -n "${RESIZE_FAILURE:-}" ]]; then
+        code=9
+      fi
+      if [[ -n "${RESIZE_PAUSE_RESIZE:-}" ]]; then
+        pause="resize"
+      fi
+      ;;
+    *)
+      exec {lock_fd}>&-
+      printf "unexpected mock command: %s\n" "$*" >&2
+      return 99
+      ;;
+  esac
+  exec {lock_fd}>&-
+
+  if [[ -n "$pause" ]]; then
+    : > "$root/${pause}-ready"
+    typeset -F SECONDS=0
+    while [[ ! -e "$root/release-${pause}" ]]; do
+      if (( SECONDS > 10 )); then
+        printf "fixture command was not released: %s\n" "$pause" >&2
+        return 98
+      fi
+      zselect -t 1 || true
+    done
+  fi
+  return "$code"
+}
+
+if [[ "${1:-}" == "eval" ]]; then
+  shift
+  if [[ "${1:-}" == "--" ]]; then
+    shift
+  fi
+  parts=("${(@s: && :)1}")
+  for part in "${parts[@]}"; do
+    words=("${(@Q)${(z)part}}")
+    run_subcommand "${words[@]}"
+  done
+  exit 0
+fi
+
+run_subcommand "$@"
 '''
 
 
@@ -86,15 +142,39 @@ class ResizeTests(unittest.TestCase):
         self.temp.cleanup()
 
     def set_state(self, focused):
-        (self.root / "state.json").write_text(json.dumps({"focused": focused, "calls": []}))
+        with (self.root / "state.lock").open("a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            text = f"{focused}\n" if focused is not None else ""
+            (self.root / "focused").write_text(text)
+            (self.root / "calls").write_text("")
+            (self.root / "spawns").write_text("")
 
     def state(self):
-        return json.loads((self.root / "state.json").read_text())
+        with (self.root / "state.lock").open("a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            raw_focused = (self.root / "focused").read_text().rstrip("\n")
+            calls = []
+            for line in (self.root / "calls").read_text().splitlines():
+                label, focused, *args = line.split(SEP)
+                calls.append({
+                    "label": label,
+                    "focused": focused or None,
+                    "args": args,
+                })
+            spawns = []
+            for line in (self.root / "spawns").read_text().splitlines():
+                label, *args = line.split(SEP)
+                spawns.append({"label": label, "args": args})
+            return {
+                "focused": raw_focused or None,
+                "calls": calls,
+                "spawns": spawns,
+            }
 
     def start(self, direction="left", trace=False, **options):
         env = dict(os.environ, AEROSPACE=str(self.mock), TMPDIR=str(self.root),
                    RESIZE_FIXTURE=str(self.root), **options)
-        command = ["/bin/zsh"] + (["-x"] if trace else []) + [str(SCRIPT), direction]
+        command = (["/bin/zsh", "-x"] if trace else []) + [str(SCRIPT), direction]
         process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True, start_new_session=True)
         self.processes.append(process)
@@ -135,13 +215,41 @@ class ResizeTests(unittest.TestCase):
                     self.finish(self.start(direction, **options))
                     state = self.state()
                     self.assertEqual(state["focused"], "1")
-                    self.assertEqual(state["calls"][-1]["args"],
-                                     ["resize", "--window-id", "1", dimension,
-                                      "-50" if boundary else "+50"])
-                    restores = [call for call in state["calls"]
-                                if call["args"][:2] == ["focus", "--window-id"]]
-                    self.assertEqual(len(restores), 0 if boundary else 1,
-                                     "focus is restored only after a successful probe")
+                    expected_spawns = (
+                        ["list-windows", "eval", "resize"]
+                        if boundary
+                        else ["list-windows", "eval"]
+                    )
+                    self.assertEqual(
+                        [spawn["args"][0] for spawn in state["spawns"]],
+                        expected_spawns,
+                    )
+                    probe_focus = [
+                        "focus",
+                        "--boundaries",
+                        "workspace",
+                        "--boundaries-action",
+                        "fail",
+                        "--ignore-floating",
+                        direction,
+                    ]
+                    expected_calls = [
+                        ["list-windows", "--focused", "--format", "%{window-id}"],
+                        probe_focus,
+                    ]
+                    if not boundary:
+                        expected_calls.append(["focus", "--window-id", "1"])
+                    expected_calls.append([
+                        "resize",
+                        "--window-id",
+                        "1",
+                        dimension,
+                        "-50" if boundary else "+50",
+                    ])
+                    self.assertEqual(
+                        [call["args"] for call in state["calls"]],
+                        expected_calls,
+                    )
 
     def test_empty_workspace_and_invalid_direction(self):
         self.set_state(None)
@@ -184,6 +292,8 @@ class ResizeTests(unittest.TestCase):
 
     def test_resize_failure_preserves_status_and_releases_lock(self):
         self.finish(self.start(RESIZE_FAILURE="1"), expected=9)
+        self.assertEqual(self.state()["focused"], "1")
+        self.finish(self.start(RESIZE_BOUNDARY="1", RESIZE_FAILURE="1"), expected=9)
         self.assertEqual(self.state()["focused"], "1")
         self.finish(self.start())
 

@@ -1,4 +1,4 @@
-#!/usr/bin/env zsh
+#!/bin/zsh
 set -euo pipefail
 
 AEROSPACE="${AEROSPACE:-/opt/homebrew/bin/aerospace}"
@@ -39,12 +39,13 @@ trap 'exit 143' TERM
 window_id="$("$AEROSPACE" list-windows --focused --format '%{window-id}' 2>/dev/null || true)"
 [[ -n "$window_id" ]] || exit 0
 
+# Batch probe, focus restore, and growth in one eval session so AeroSpace does
+# not commit intermediate neighbor focus to macOS, LockIME, or SketchyBar.
 restore_focus=true
-if "$AEROSPACE" focus --boundaries workspace --boundaries-action fail --ignore-floating "$direction" >/dev/null 2>&1; then
-  delta="+50"
-  "$AEROSPACE" focus --window-id "$window_id" >/dev/null 2>&1
-else
-  delta="-50"
-fi
+status_code=0
+probe="$("$AEROSPACE" eval "focus --boundaries workspace --boundaries-action fail --ignore-floating $direction && echo -- +50 && focus --window-id $window_id && resize --window-id $window_id $dimension +50" 2>/dev/null)" || status_code=$?
 restore_focus=false
-"$AEROSPACE" resize --window-id "$window_id" "$dimension" "$delta"
+if [[ "$probe" == "+50" ]]; then
+  exit "$status_code"
+fi
+"$AEROSPACE" resize --window-id "$window_id" "$dimension" -50
