@@ -90,10 +90,6 @@ untracked = "[?${count} ](sapphire)"
 [character]
 success_symbol = "[❯](bold green)"
 error_symbol = "[❯](bold red)"
-vimcmd_symbol = "[❮](bold lavender)"
-vimcmd_visual_symbol = "[❮](bold mauve)"
-vimcmd_replace_one_symbol = "[▶](bold peach)"
-vimcmd_replace_symbol = "[▶](bold peach)"
 
 [status]
 disabled = false
@@ -141,19 +137,6 @@ symbol = " "
 style = "teal"
 ignore_base = true
 format = " [$symbol$environment]($style)"
-
-# Skip version-probing subprocesses for unused runtimes (matches p10k's lean config).
-[package]
-disabled = true
-
-[nodejs]
-disabled = true
-
-[lua]
-disabled = true
-
-[ruby]
-disabled = true
 
 [palettes.catppuccin_mocha]
 rosewater = "#f5e0dc"

@@ -26,14 +26,33 @@ with tempfile.TemporaryDirectory(prefix="dotfiles-zinit-spec-") as directory:
          "fatal: Could not read from remote repository\n", "1", False),
         ("Updating org/plugin\nabc1234 error: not a dated commit line\n", "0", False),
     ]
-    for text, code, expected in cases:
-        log.write_text(text)
-        result = subprocess.run(
-            ["zsh", "-dfc", 'source "$1"; zinit_update_succeeded "$2" "$3"',
-             "zinit-fixture", str(ROOT / "lib/zinit_update.zsh"), str(log), code],
-            capture_output=True, text=True,
-        )
-        assert (result.returncode == 0) == expected, text
+    case_args = []
+    for index, (text, code, expected) in enumerate(cases):
+        case_log = work / f"case-{index}.log"
+        case_log.write_text(text)
+        case_args.extend((str(case_log), code, "0" if expected else "1"))
+    batch = subprocess.run(
+        [
+            "zsh",
+            "-dfc",
+            'source "$1"; shift\n'
+            "while (( $# )); do\n"
+            "  rc=0\n"
+            '  zinit_update_succeeded "$1" "$2" || rc=$?\n'
+            "  if (( (rc == 0 ? 0 : 1) != $3 )); then\n"
+            '    printf "diagnostic case failed: %s (code=%s expected=%s got=%s)\\n" "$1" "$2" "$3" "$rc" >&2\n'
+            "    exit 1\n"
+            "  fi\n"
+            "  shift 3\n"
+            "done\n",
+            "zinit-fixture",
+            str(ROOT / "lib/zinit_update.zsh"),
+            *case_args,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert batch.returncode == 0, batch.stderr
 
     plugins = work / "plugins"
     checkout = plugins / "org---plugin"
@@ -71,6 +90,10 @@ with tempfile.TemporaryDirectory(prefix="dotfiles-zinit-spec-") as directory:
     assert verified(), "colored plugin name failed postflight"
     log.write_text("Updating org/other\n")
     assert not verified(), "update which exited early passed postflight"
+    log.write_text("Updating org/plugin-extra\n")
+    assert not verified(), "prefix-sharing plugin name passed postflight"
+    log.write_text("2026-12-04 abc1234 Updating org/plugin\n")
+    assert not verified(), "dated commit line matching Updating line passed postflight"
     log.write_text("Updating org/plugin\n")
     ahead = git("commit-tree", "HEAD^{tree}", "-p", "HEAD", input="upstream\n")
     git("update-ref", "refs/remotes/origin/main", ahead)

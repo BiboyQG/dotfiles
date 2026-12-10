@@ -1,7 +1,7 @@
 typeset -U path PATH fpath FPATH
 unset NO_COLOR
 
-[[ -t 0 ]] && stty -ixon
+setopt no_flow_control
 
 ZINIT_HOME="${XDG_DATA_HOME:-${HOME}/.local/share}/zinit/zinit.git"
 fpath=(/opt/homebrew/share/zsh/site-functions $fpath)
@@ -16,14 +16,14 @@ if [[ -r "$ZINIT_HOME/zinit.zsh" ]]; then
 		atclone'rm -f -- "${ZDOTDIR:-$HOME}"/.zcompdump*(N)' \
 		atpull'zinit creinstall -q .; rm -f -- "${ZDOTDIR:-$HOME}"/.zcompdump*(N)' \
 		for zsh-users/zsh-completions
-	zinit wait lucid for \
+	zinit wait lucid light-mode for \
 		OMZL::git.zsh \
 		atload"zicdreplay" OMZP::git
 	zinit wait lucid light-mode depth=1 for \
 		atload'if (( $+commands[fzf] )); then fzf_default_completion=fzf-tab-complete; _cached_init fzf --zsh; fi' \
 			Aloxaf/fzf-tab \
 		atload"_zsh_autosuggest_start" zsh-users/zsh-autosuggestions \
-		zsh-users/zsh-syntax-highlighting
+		compile'*.zsh;highlighters/*/*.zsh' zsh-users/zsh-syntax-highlighting
 else
 	print -u2 "zinit is not installed; rerun the dotfiles setup script"
 fi
@@ -39,8 +39,8 @@ autoload -Uz compinit
 		compinit -d "$dump"
 	fi
 	if [[ -f "$dump" && ( ! -f "$dump.zwc" || "$dump" -nt "$dump.zwc" ) ]]; then
-		zcompile -U "$dump.$$.zwc" "$dump" && mv -f -- "$dump.$$.zwc" "$dump.zwc"
-		rm -f -- "$dump.$$.zwc"
+		zcompile -U "$dump.$$.zwc" "$dump" && mv -f -- "$dump.$$.zwc" "$dump.zwc" \
+			|| rm -f -- "$dump.$$.zwc"
 	fi
 }
 
@@ -69,13 +69,13 @@ zstyle ':completion:*' menu no
 zstyle ':fzf-tab:complete:cd:*' fzf-preview 'eza --color=always --icons=always $realpath'
 
 # Cache tool init scripts keyed on the resolved binary path (which in Homebrew
-# includes the Cellar version) to avoid forking subprocesses on every shell start.
+# includes the Cellar version) and arguments to avoid forking on every shell start.
 _cached_init() {
 	local tool="$1"
 	shift
 	local cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/zsh"
 	local cache="$cache_dir/$tool-init.zsh"
-	local key="# v2 ${commands[$tool]:A}"
+	local key="# v2 ${commands[$tool]:A}${*:+ $*}"
 	local stamp=""
 	local need_compile=0
 	[[ -r "$cache" ]] && IFS= read -r stamp <"$cache"
@@ -93,14 +93,15 @@ _cached_init() {
 			if print -r -- "$init_script" >| "$cache.tmp.$$" \
 				&& mv -f -- "$cache.tmp.$$" "$cache"; then
 				need_compile=1
+			else
+				rm -f -- "$cache.tmp.$$"
 			fi
 		fi
-		rm -f -- "$cache.tmp.$$"
 	fi
 	if [[ -r "$cache" ]]; then
 		if (( need_compile )) || [[ ! -f "$cache.zwc" || "$cache" -nt "$cache.zwc" ]]; then
-			zcompile -U "$cache.$$.zwc" "$cache" && mv -f -- "$cache.$$.zwc" "$cache.zwc"
-			rm -f -- "$cache.$$.zwc"
+			zcompile -U "$cache.$$.zwc" "$cache" && mv -f -- "$cache.$$.zwc" "$cache.zwc" \
+				|| rm -f -- "$cache.$$.zwc"
 		fi
 		source "$cache"
 	fi
@@ -126,8 +127,23 @@ if (( $+commands[direnv] )); then
 		}
 	fi
 fi
+if [[ -n "${RPROMPT:-}" ]]; then
+	_starship_rprompt="$RPROMPT"
+	_starship_sync_rprompt() {
+		if (( ${STARSHIP_CMD_STATUS:-0} != 0 || ${STARSHIP_DURATION:-0} >= 3000 || ${STARSHIP_JOBS_COUNT:-0} >= 1 || $+DIRENV_DIR || $+YAZI_LEVEL || $+VIRTUAL_ENV )) \
+			|| [[ -n "${CONDA_DEFAULT_ENV:-}" && "$CONDA_DEFAULT_ENV" != base ]]; then
+			RPROMPT="$_starship_rprompt"
+		else
+			RPROMPT=""
+		fi
+	}
+	autoload -Uz add-zsh-hook
+	add-zsh-hook precmd _starship_sync_rprompt
+	add-zsh-hook chpwd _starship_sync_rprompt
+	_starship_sync_rprompt
+fi
 
-alias ll="eza -alh --icons=auto --color=always"
+alias ll="eza -alh --icons=auto --color=auto"
 alias s="fastfetch"
 alias l="lazygit"
 alias tn="tmux new -s"
@@ -146,11 +162,17 @@ alias -s html=open
 bindkey -s '^xgc' 'git commit -m ""\C-b'
 
 function y() {
-	local tmp="$(mktemp -t "yazi-cwd.XXXXXX")" cwd
-	yazi "$@" --cwd-file="$tmp"
-	IFS= read -r -d '' cwd < "$tmp"
-	[ -n "$cwd" ] && [ "$cwd" != "$PWD" ] && builtin cd -- "$cwd"
+	local tmp cwd ret=0
+	tmp="$(mktemp -t "yazi-cwd.XXXXXX")" || return
+	yazi "$@" --cwd-file="$tmp" || ret=$?
+	if [[ -r "$tmp" ]]; then
+		IFS= read -r -d '' cwd < "$tmp" || true
+		if [[ -n "$cwd" && "$cwd" != "$PWD" ]]; then
+			builtin cd -- "$cwd" || ret=$?
+		fi
+	fi
 	rm -f -- "$tmp"
+	return "$ret"
 }
 
 export EDITOR="zed --wait"

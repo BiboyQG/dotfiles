@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ $# -ne 0 ]]; then
+  printf 'usage: ip\n' >&2
+  exit 64
+fi
+
 endpoints=(
   "https://api.ipify.org"
   "https://ipv4.icanhazip.com"

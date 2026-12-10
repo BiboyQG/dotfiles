@@ -21,6 +21,9 @@ zstyle_block = "zstyle ':completion:*' matcher-list" + source.split(
 cached_init_block = "_cached_init() {\n" + source.split("_cached_init() {\n", 1)[1].split(
     "\nalias ll=", 1
 )[0] + "\n"
+y_block = "function y() {\n" + source.split("function y() {\n", 1)[1].split(
+    "\nexport EDITOR=", 1
+)[0] + "\n"
 
 # Model Zinit's deferred-compdef contract while using real compinit/compdef.
 # This keeps the fixture independent of installed plugins and network access.
@@ -41,8 +44,40 @@ inspect_completions = 'print -r -- "${_comps[ggp]:-missing}:${_services[ggp]:-mi
 
 with tempfile.TemporaryDirectory(prefix="dotfiles-completion-spec-") as directory:
     work = Path(directory)
-    env = dict(os.environ, HOME=str(work), ZDOTDIR=str(work), PATH="/usr/bin:/bin")
-    env.pop("FPATH", None)
+    default_fpath = [
+        Path(entry)
+        for entry in subprocess.run(
+            ["zsh", "-dfc", "print -rl -- $fpath"],
+            capture_output=True, text=True, check=True,
+        ).stdout.splitlines()
+        if entry
+    ]
+    base_fpath = work / "base-fpath"
+    base_fpath.mkdir(mode=0o755)
+    for fn_name in ("compinit", "compdump", "compaudit", "compinstall", "_git", "add-zsh-hook"):
+        source_fn = next(
+            (entry / fn_name for entry in default_fpath if (entry / fn_name).is_file()),
+            None,
+        )
+        assert source_fn is not None, f"missing system zsh function: {fn_name}"
+        (base_fpath / fn_name).symlink_to(source_fn)
+    env = dict(
+        os.environ,
+        HOME=str(work),
+        ZDOTDIR=str(work),
+        PATH="/usr/bin:/bin",
+        FPATH=str(base_fpath),
+    )
+    for prompt_var in (
+        "DIRENV_DIR",
+        "YAZI_LEVEL",
+        "VIRTUAL_ENV",
+        "CONDA_DEFAULT_ENV",
+        "STARSHIP_CMD_STATUS",
+        "STARSHIP_DURATION",
+        "STARSHIP_JOBS_COUNT",
+    ):
+        env.pop(prompt_var, None)
 
     def run(prefix, suffix):
         result = subprocess.run(
@@ -93,13 +128,18 @@ with tempfile.TemporaryDirectory(prefix="dotfiles-completion-spec-") as director
         "#!/bin/sh\n"
         f'printf "%s\\n" "$*" >> "{starship_calls}"\n'
         'if [ "$1" = "init" ] && [ "$2" = "zsh" ]; then\n'
+        "  shift 2\n"
+        '  printf "STARSHIP_INIT_EXTRA=\\"%s\\"\\n" "$*"\n'
         "  cat <<'EOF'\n"
         "setopt promptsubst\n"
         f"PROMPT='$({mock_starship} prompt)'\n"
+        f"RPROMPT='$({mock_starship} prompt --right)'\n"
         f'PROMPT2="$({mock_starship} prompt --continuation)"\n'
         "EOF\n"
         'elif [ "$1" = "prompt" ] && [ "$2" = "--continuation" ]; then\n'
         '  printf "CONT>"\n'
+        'elif [ "$1" = "prompt" ] && [ "$2" = "--right" ]; then\n'
+        '  printf "RIGHT>"\n'
         'elif [ "$1" = "prompt" ]; then\n'
         '  printf "MAIN>"\n'
         "fi\n"
@@ -116,7 +156,7 @@ with tempfile.TemporaryDirectory(prefix="dotfiles-completion-spec-") as director
             "zsh",
             "-dfc",
             cached_init_block
-            + 'print -rl -- "${options[promptsubst]}" "${options[extendedglob]}" "$PROMPT2"\n'
+            + 'print -rl -- "${options[promptsubst]}" "${options[extendedglob]}" "$PROMPT2" "$RPROMPT"\n'
             + 'print -P -- "$PROMPT"\nprint -P -- "$PROMPT2"\n',
         ],
         env=cache_env,
@@ -129,9 +169,10 @@ with tempfile.TemporaryDirectory(prefix="dotfiles-completion-spec-") as director
         "on",
         "off",
         f"$({mock_starship} prompt --continuation)",
+        "",
         "MAIN>",
         "CONT>",
-    ], f"cold starship cache broke promptsubst or PROMPT2: {cold.stdout!r}"
+    ], f"cold starship cache broke promptsubst, PROMPT2, or idle RPROMPT: {cold.stdout!r}"
     assert starship_calls.read_text().splitlines() == [
         "init zsh",
         "prompt",
@@ -141,7 +182,7 @@ with tempfile.TemporaryDirectory(prefix="dotfiles-completion-spec-") as director
     starship_cache = work / "cache/zsh/starship-init.zsh"
     assert starship_cache.is_file() and (work / "cache/zsh/starship-init.zsh.zwc").is_file()
     cached_text = starship_cache.read_text()
-    assert cached_text.startswith("# v2 "), cached_text
+    assert cached_text.startswith(f"# v2 {mock_starship.resolve()} init zsh\n"), cached_text
     assert f"PROMPT2='$({mock_starship} prompt --continuation)'\n" in cached_text, cached_text
 
     starship_calls.write_text("")
@@ -149,7 +190,19 @@ with tempfile.TemporaryDirectory(prefix="dotfiles-completion-spec-") as director
         [
             "zsh",
             "-dfc",
-            cached_init_block + 'print -r -- "${options[promptsubst]}"\n',
+            cached_init_block
+            + "_cached_init starship init zsh --flag\n"
+            + 'print -rl -- "${options[promptsubst]}" "$STARSHIP_INIT_EXTRA"\n'
+            + 'print -rl -- "${precmd_functions[(I)_starship_sync_rprompt]}" "${chpwd_functions[(I)_starship_sync_rprompt]}"\n'
+            + 'check_rp() { _starship_sync_rprompt; [[ -n "$RPROMPT" ]] && print active || print empty; }\n'
+            + "check_rp\n"
+            + "STARSHIP_CMD_STATUS=1; check_rp; STARSHIP_CMD_STATUS=0; check_rp\n"
+            + "STARSHIP_DURATION=2999; check_rp; STARSHIP_DURATION=3000; check_rp; unset STARSHIP_DURATION; check_rp\n"
+            + "STARSHIP_JOBS_COUNT=1; check_rp; STARSHIP_JOBS_COUNT=0; check_rp\n"
+            + "DIRENV_DIR=/tmp/proj; check_rp; unset DIRENV_DIR; check_rp\n"
+            + "YAZI_LEVEL=1; check_rp; unset YAZI_LEVEL; check_rp\n"
+            + "VIRTUAL_ENV=/tmp/venv; check_rp; unset VIRTUAL_ENV; check_rp\n"
+            + "CONDA_DEFAULT_ENV=base; check_rp; CONDA_DEFAULT_ENV=ml; check_rp; unset CONDA_DEFAULT_ENV; check_rp\n",
         ],
         env=cache_env,
         capture_output=True,
@@ -157,10 +210,69 @@ with tempfile.TemporaryDirectory(prefix="dotfiles-completion-spec-") as director
         check=True,
     )
     assert not warm.stderr, warm.stderr
-    assert warm.stdout.splitlines() == ["on"], warm.stdout
-    assert starship_calls.read_text() == "", (
-        f"warm starship cache forked during startup: {starship_calls.read_text()!r}"
+    warm_lines = warm.stdout.splitlines()
+    assert warm_lines[:2] == ["on", "--flag"], warm_lines
+    assert int(warm_lines[2]) >= 1 and int(warm_lines[3]) >= 1, warm_lines
+    assert warm_lines[4:] == [
+        "empty",
+        "active", "empty",
+        "empty", "active", "empty",
+        "active", "empty",
+        "active", "empty",
+        "active", "empty",
+        "active", "empty",
+        "empty", "active", "empty",
+    ], warm_lines
+    assert starship_calls.read_text().splitlines() == ["init zsh --flag"], (
+        f"flag change did not invalidate cache cleanly: {starship_calls.read_text()!r}"
     )
+    assert starship_cache.read_text().startswith(
+        f"# v2 {mock_starship.resolve()} init zsh --flag\n"
+    )
+
+    # Verify y() propagates mktemp, yazi, and builtin cd exit statuses while
+    # always removing its temporary --cwd-file.
+    y_tmp = work / "y-tmp"
+    y_tmp.mkdir()
+    y_dest = work / "y-dest"
+    y_dest.mkdir()
+    mock_yazi = mock_bin / "yazi"
+    mock_yazi.write_text(
+        "#!/bin/sh\n"
+        'cwd_file=""\n'
+        'for arg in "$@"; do\n'
+        '  case "$arg" in --cwd-file=*) cwd_file="${arg#--cwd-file=}" ;; esac\n'
+        "done\n"
+        'case "$1" in\n'
+        '  fail) exit 2 ;;\n'
+        f'  move) printf "%s" "{y_dest}" >"$cwd_file"; exit 0 ;;\n'
+        f'  missing) printf "%s" "{work / "no-such-dir"}" >"$cwd_file"; exit 0 ;;\n'
+        "  stay) exit 0 ;;\n"
+        "esac\n"
+    )
+    mock_yazi.chmod(0o755)
+    y_res = subprocess.run(
+        [
+            "zsh",
+            "-dfc",
+            y_block
+            + "rc_fail=0; y fail || rc_fail=$?\n"
+            + "rc_stay=0; y stay || rc_stay=$?\n"
+            + "rc_move=0; y move || rc_move=$?; moved_pwd=${PWD:A}\n"
+            + "rc_cd=0; y missing 2>/dev/null || rc_cd=$?\n"
+            + "rc_mktemp=0; (mktemp() { return 7; }; y fail) || rc_mktemp=$?\n"
+            + 'print -rl -- "$rc_fail" "$rc_stay" "$rc_move" "$moved_pwd" "$rc_cd" "$rc_mktemp"\n',
+        ],
+        env=dict(cache_env, TMPDIR=str(y_tmp)),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert not y_res.stderr, y_res.stderr
+    y_lines = y_res.stdout.splitlines()
+    assert y_lines[:4] == ["2", "0", "0", str(y_dest.resolve())], y_lines
+    assert int(y_lines[4]) != 0 and y_lines[5] == "7", y_lines
+    assert list(y_tmp.iterdir()) == [], f"y() leaked cwd temp files: {list(y_tmp.iterdir())}"
 
     # Verify default GNU list-colors fallback when LS_COLORS is unset or empty,
     # while still honoring an explicit LS_COLORS environment variable.
@@ -240,7 +352,7 @@ zinit() {{
     done
     return 0
   fi
-  local wait_ice=0 blockf_ice=0 atload="" atclone="" atpull="" arg
+  local wait_ice=0 blockf_ice=0 atload="" atclone="" atpull="" compile_ice="" arg
   local seen_for=0 sep=$'\\x1f'
   for arg in "$@"; do
     if (( ! seen_for )); then
@@ -251,25 +363,28 @@ zinit() {{
         atload*) atload="${{arg#atload}}" ;;
         atclone*) atclone="${{arg#atclone}}" ;;
         atpull*) atpull="${{arg#atpull}}" ;;
+        compile*) compile_ice="${{arg#compile}}" ;;
       esac
     else
       case "$arg" in
         atload*) atload="${{arg#atload}}" ;;
         atclone*) atclone="${{arg#atclone}}" ;;
         atpull*) atpull="${{arg#atpull}}" ;;
+        compile*) compile_ice="${{arg#compile}}" ;;
         wait* | lucid | blockf | light-mode | depth=*) ;;
         *)
-          ZINIT_TURBO_QUEUE+=("${{wait_ice}}${{sep}}${{blockf_ice}}${{sep}}${{atload}}${{sep}}${{atclone}}${{sep}}${{atpull}}${{sep}}${{arg}}")
+          ZINIT_TURBO_QUEUE+=("${{wait_ice}}${{sep}}${{blockf_ice}}${{sep}}${{atload}}${{sep}}${{atclone}}${{sep}}${{atpull}}${{sep}}${{arg}}${{sep}}${{compile_ice}}")
           atload=""
+          compile_ice=""
           ;;
       esac
     fi
   done
 }}
 run_turbo() {{
-  local entry wait_ice blockf_ice atload atclone atpull target sep=$'\\x1f'
+  local entry wait_ice blockf_ice atload atclone atpull target compile_ice sep=$'\\x1f'
   for entry in "${{ZINIT_TURBO_QUEUE[@]}}"; do
-    IFS="$sep" read -r wait_ice blockf_ice atload atclone atpull target <<<"$entry"
+    IFS="$sep" read -r wait_ice blockf_ice atload atclone atpull target compile_ice <<<"$entry"
     if [[ "$target" == "OMZP::git" ]]; then
       ZINIT_COMPDEF_REPLAY+=("_git ggl=git-pull")
     elif [[ "$target" == "Aloxaf/fzf-tab" ]]; then
@@ -284,9 +399,9 @@ run_turbo() {{
 }}
 run_atpull() {{
   local wanted="$1" dir="$2"
-  local entry wait_ice blockf_ice atload atclone atpull target hook sep=$'\\x1f'
+  local entry wait_ice blockf_ice atload atclone atpull target compile_ice hook sep=$'\\x1f'
   for entry in "${{ZINIT_TURBO_QUEUE[@]}}"; do
-    IFS="$sep" read -r wait_ice blockf_ice atload atclone atpull target <<<"$entry"
+    IFS="$sep" read -r wait_ice blockf_ice atload atclone atpull target compile_ice <<<"$entry"
     if [[ "$target" == "$wanted" ]]; then
       hook="$atpull"
       [[ "$hook" == "%atclone" ]] && hook="$atclone"
@@ -342,6 +457,7 @@ run_atpull() {{
     assert queue_rows[0][:2] == ["1", "1"], f"zsh-completions missing blockf: {queue_rows[0]}"
     assert queue_rows[0][3] != "", f"zsh-completions missing atclone: {queue_rows[0]}"
     assert "creinstall -q ." in queue_rows[0][4], f"zsh-completions missing creinstall in atpull: {queue_rows[0]}"
+    assert "highlighters/*/*.zsh" in queue_rows[5][6], f"zsh-syntax-highlighting missing compile ice: {queue_rows[5]}"
     assert fzf_calls.read_text().splitlines() == ["--zsh"], fzf_calls.read_text()
     assert list(work.glob(".zcompdump*")), "compinit did not create .zcompdump before atpull"
 
