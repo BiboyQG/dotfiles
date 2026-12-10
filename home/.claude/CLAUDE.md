@@ -38,6 +38,5 @@
 
 # 写作
 * 直接陈述，不用比喻和修辞；有字面说法就用字面说法。
-  * Mannered prose substitutes metaphor and flourish for direct statement. Instead of "a parameter worth varying," the mannered writer produces "a dial worth turning." Instead of "this point still matters," they write "this point earns its keep." The phrases exist to display the writer, not to convey the idea, and readers can tell. That is why mannered prose irritates: it makes the reader work harder so the writer can perform. It is also imprecise. Metaphors drag in connotations the writer did not choose and cannot control. The fix is to say what you mean. When a literal phrase is available, use it.
 * 对用户解释先给结论再给依据。变量名、字段名、自起的简称第一次出现先用一句白话说明；不写没有主语的压缩短语，写清谁在什么时候做什么。
 * 给别人读的文档和 slides 只写读者理解或决定需要的内容；同一事实只写一处，别处给链接；README 只写是什么和怎么用，细节放 docs。写完自己读一遍，删重复和读者用不上的细节。

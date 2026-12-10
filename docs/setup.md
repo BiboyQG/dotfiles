@@ -20,11 +20,11 @@ Setup stops on a conflicting existing file instead of adopting it; move or merge
 
 ## What setup does
 
-1. Preflight before changing anything: Stow conflicts, `~/.zprofile`, the tmux plugin manifest, modified or foreign checkouts of zinit, Homebrew taps and tmux plugins, and strict validation of a running AeroSpace's configuration (a stopped AeroSpace is validated right after launch).
+1. Preflight before changing anything: Stow conflicts, `~/.zprofile`, modified or foreign checkouts of zinit, Homebrew taps and the Catppuccin tmux checkout, and strict validation of a running AeroSpace's configuration (a stopped AeroSpace is validated right after launch).
 2. Apply macOS defaults and NVRAM settings, unless `--skip-system-defaults` is given.
 3. Install Homebrew if missing, install or upgrade the [Brewfile](../Brewfile) bundle (which taps third-party repositories and trusts tap-qualified entries), upgrade any remaining outdated formulae (including transitive dependencies not listed directly in `Brewfile`), and verify dynamic library linkage across all installed formulae. A Zed or Mos app that Homebrew did not install is kept, and the Mos cask is installed on a Mac Studio only (`check.sh --live` applies the same rule).
 4. Link `home/` with Stow without adopting existing files, and create `~/.gitconfig` empty if it is missing.
-5. Install or update Claude Code, Codex CLI, and Antigravity CLI (official installers, `~/.local/bin`), zinit and the zsh plugins, kitty, the `zed` CLI link (`~/.local/bin/zed`), SbarLua and the SketchyBar menu helper (`~/.local/libexec/sketchybar`), the tmux plugins, and the pinned Yazi flavor; zsh and tmux plugins that are no longer declared are removed.
+5. Install or update Claude Code, Codex CLI, and Antigravity CLI (official installers, `~/.local/bin`), zinit and the zsh plugins, kitty, the `zed` CLI link (`~/.local/bin/zed` when Homebrew's `zed` CLI is absent), SbarLua and the SketchyBar menu helper (`~/.local/libexec/sketchybar`), the Catppuccin tmux plugin, and the pinned Yazi flavor; undeclared zsh and tmux plugins are removed.
 6. Load the configuration in [`home/.config/lockime/rules.json`](../home/.config/lockime/rules.json) into LockIME and launch or relaunch it, reload AeroSpace's config in place (launching or relaunching it only when it is not running or its binary changed), then restart SketchyBar once AeroSpace responds, and check that each service responds.
 
 Setup fails when a zinit update logs an error or leaves a plugin behind its upstream (log: `${XDG_STATE_HOME:-~/.local/state}/dotfiles/zinit-update.log`).

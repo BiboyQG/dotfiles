@@ -41,13 +41,12 @@ Packages are declared in [Brewfile](../Brewfile); other installers are in [setup
 | Bat                 | `brew`               | `cat` replacement with syntax highlighting                                                                          |
 | Gh                  | `brew`               | GitHub CLI                                                                                                          |
 | Fastfetch           | `brew`               | System info summary                                                                                                 |
-| Dust                | `brew`               | `du` alternative                                                                                                    |
 | hf                  | `brew`               | Hugging Face Hub CLI                                                                                                |
 | Mole                | `brew`               | Deep clean and optimize macOS                                                                                       |
 | Pearcleaner         | `brew --cask`        | App uninstaller + leftover cleanup                                                                                  |
-| Fonts               | `brew --cask`        | JetBrains Mono NF, Monaspace, Maple Mono NF CN, Symbols Nerd Font, SketchyBar app font, SF Mono, SF Pro             |
+| Fonts               | `brew --cask`        | JetBrains Mono, Monaspace, Maple Mono CN, Symbols Nerd Font, SketchyBar app font, SF Mono, SF Pro                   |
 | Uv                  | `brew`               | Python package/venv manager                                                                                         |
-| Zed                 | `brew --cask`        | Native GUI and SSH remote code editor (`zed` CLI linked into `~/.local/bin`)                                        |
+| Zed                 | `brew --cask`        | Native GUI and SSH remote code editor (`zed` CLI linked into `~/.local/bin` when Homebrew's `zed` CLI is absent)    |
 | Phi                 | `brew --cask`        | Browser used by the AeroSpace shortcut                                                                              |
 | Mos                 | `brew --cask`        | Smooth mouse-wheel scrolling (Mac Studio only)                                                                      |
 | LockIME             | `brew --cask`        | Switches the input source per app; rules in `home/.config/lockime/rules.json`                                       |

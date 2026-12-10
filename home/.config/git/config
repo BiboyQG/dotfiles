@@ -3,3 +3,5 @@
 	email = banghao2@illinois.edu
 [init]
 	defaultBranch = main
+[core]
+	untrackedCache = true

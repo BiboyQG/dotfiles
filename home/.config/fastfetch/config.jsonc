@@ -37,11 +37,6 @@
             "keyColor": "yellow",
         },
         {
-            "type": "wm",
-            "key": "  󰨇",
-            "keyColor": "blue",
-        },
-        {
             "type": "terminal",
             "key": "  ",
             "keyColor": "magenta",
@@ -66,11 +61,6 @@
             "type": "cpu",
             "key": "  ",
             "keyColor": "bright_green",
-        },
-        {
-            "type": "gpu",
-            "key": "  󱤓",
-            "keyColor": "red",
         },
         {
             "type": "memory",

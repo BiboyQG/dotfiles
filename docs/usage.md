@@ -27,7 +27,7 @@ side) and `r` reloads the configuration.
 
 ## Zsh
 
-`Ctrl+p`/`Ctrl+n` search history for lines starting with the current first word, `Ctrl+x Ctrl+e` edits the command line in `$EDITOR` (`zed --wait`), and `Ctrl+x g c` inserts `git commit -m ""` with the cursor between the quotes. Flow control is off (`stty -ixon`), so `Ctrl+s` and `Ctrl+q` do not freeze the terminal.
+`Ctrl+p`/`Ctrl+n` search history for lines starting with the current first word, `Ctrl+x Ctrl+e` edits the command line in `$EDITOR` (`zed --wait`), and `Ctrl+x g c` inserts `git commit -m ""` with the cursor between the quotes. Line-editor flow control is off (`setopt no_flow_control`), so `Ctrl+s` and `Ctrl+q` do not freeze the prompt.
 
 ## Zed
 
