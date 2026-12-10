@@ -486,9 +486,59 @@ local function test_failure_modes()
   end
 end
 
+local function test_fallback_aliases()
+  -- 1. Fallback aliases populate from by_ligature when missing from appNames,
+  --    with first-entry-wins on duplicate ligatures.
+  local icons, err = load_app_icons({
+    files = {
+      [user_font_path] = build_font_from_json(table.concat({
+        '{',
+        '  "version": 1,',
+        '  "icons": [',
+        '    [":default:", 57700, ["Default"]],',
+        '    [":obsstudio:", 57701, ["OBS"]],',
+        '    [":obsstudio:", 57799, ["OBS Late"]],',
+        '    [":netease_music:", 57702, ["网易云音乐", "NetEase Music"]],',
+        '    [":keynote:", 57703, ["Keynote"]]',
+        '  ]',
+        '}',
+      })),
+    },
+  })
+  expect(err == "", "unexpected stderr: " .. err)
+  expect(icons["OBS"] == utf8.char(57701), "OBS exact name failed")
+  expect(icons["OBS Studio"] == utf8.char(57701), "OBS Studio alias did not resolve to first :obsstudio:")
+  expect(icons["NeteaseMusic"] == utf8.char(57702), "NeteaseMusic alias did not resolve to :netease_music:")
+  expect(icons["Keynote Creator Studio"] == utf8.char(57703), "Keynote Creator Studio alias did not resolve to :keynote:")
+
+  -- 2. Explicit exact appName or wildcard prefix in the font takes precedence
+  --    over fallback_aliases, and absent target ligatures stay nil.
+  local override_icons, override_err = load_app_icons({
+    files = {
+      [user_font_path] = build_font_from_json(table.concat({
+        '{',
+        '  "version": 1,',
+        '  "icons": [',
+        '    [":default:", 57710, ["Default"]],',
+        '    [":obsstudio:", 57711, ["OBS"]],',
+        '    [":obs_studio_exact:", 57712, ["OBS Studio"]],',
+        '    [":keynote:", 57713, ["Keynote"]],',
+        '    [":keynote_wild:", 57714, ["Keynote*"]]',
+        '  ]',
+        '}',
+      })),
+    },
+  })
+  expect(override_err == "", "unexpected stderr: " .. override_err)
+  expect(override_icons["OBS Studio"] == utf8.char(57712), "fallback alias overwrote explicit appName")
+  expect(override_icons["Keynote Creator Studio"] == utf8.char(57714), "fallback alias overwrote wildcard match")
+  expect(override_icons["NeteaseMusic"] == nil, "missing :netease_music: ligature populated an alias")
+end
+
 test_exact_lookup_and_json_decoding()
 test_wildcard_prefix_matching()
 test_default_resolution()
+test_fallback_aliases()
 test_font_search_precedence()
 test_failure_modes()
 print("SketchyBar app_icons fixtures passed.")

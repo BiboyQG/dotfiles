@@ -35,7 +35,7 @@ Zed ([keymap](../home/.config/zed/keymap.json)): `Ctrl+h/j/k/l` move focus spati
 
 ## Input sources
 
-LockIME switches the input source when an app activates. The per-app rules are in [`rules.json`](../home/.config/lockime/rules.json); setup loads that file into LockIME on every run, replacing everything set in LockIME's own window except the menu-bar icon setting.
+LockIME switches the input source to U.S. by default when an app activates, with per-app overrides in [`rules.json`](../home/.config/lockime/rules.json); setup loads that file into LockIME on every run, replacing everything set in LockIME's own window except the menu-bar icon setting.
 
 ## Shell shortcuts
 

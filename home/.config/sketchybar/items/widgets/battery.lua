@@ -43,6 +43,7 @@ local battery_padding = sbar.add("item", "widgets.battery.padding", {
 })
 
 local popup_open = false
+local battery_revision = 0
 local rendered = { visible = false }
 
 -- pmset prints "NN%; <state>; ..." where the state is charging, discharging,
@@ -79,10 +80,18 @@ local function update_remaining_time(info)
   })
 end
 
-battery:subscribe({"forced", "routine", "power_source_change", "system_woke"}, function()
-  sbar.exec("pmset -g batt", function(batt_info)
+local function refresh_battery()
+  battery_revision = battery_revision + 1
+  local revision = battery_revision
+  sbar.exec("pmset -g batt", function(batt_info, exit_code)
+    if revision ~= battery_revision then return end
+    if exit_code ~= nil and exit_code ~= 0 then return end
+
     local info = parse_battery(batt_info)
     if not info then
+      if type(batt_info) ~= "string" or batt_info:find("Now drawing from ", 1, true) == nil then
+        return
+      end
       -- Desktop Macs report no battery; keep the widget out of the bar.
       if rendered.visible == false then return end
       rendered.visible = false
@@ -158,17 +167,14 @@ battery:subscribe({"forced", "routine", "power_source_change", "system_woke"}, f
     end
     sbar.end_config()
   end)
-end)
+end
+
+battery:subscribe({ "forced", "routine", "power_source_change", "system_woke" }, refresh_battery)
 
 battery:subscribe("mouse.clicked", function()
   popup_open = not popup_open
   battery:set({ popup = { drawing = popup_open } })
-  if not popup_open then return end
-
-  sbar.exec("pmset -g batt", function(batt_info)
-    local info = parse_battery(batt_info)
-    if info then update_remaining_time(info) end
-  end)
+  if popup_open then refresh_battery() end
 end)
 
 battery:subscribe("mouse.exited.global", function()

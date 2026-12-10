@@ -196,6 +196,20 @@ SKETCHYBAR_BUILD_LOG="$CHECK_WORK_DIR/sketchybar-helpers.log"
   clang --analyze -std=c99 -Wall -Wextra \
     -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-werror \
     home/.config/sketchybar/helpers/menus/menus.c
+  for bad_args in \
+    "" \
+    "-x" \
+    "-s" \
+    "-s -1" \
+    "-s 0abc" \
+    "-s 99999999999999999999"; do
+    status_code=0
+    "$helper_bin_dir/menus" ${=bad_args} >/dev/null 2>&1 || status_code=$?
+    (( status_code == 2 )) || {
+      printf "menus %s exited %d (expected 2)\n" "$bad_args" "$status_code" >&2
+      exit 1
+    }
+  done
 ) >"$SKETCHYBAR_BUILD_LOG" 2>&1 &
 SKETCHYBAR_BUILD_PID="$!"
 BACKGROUND_PIDS[$SKETCHYBAR_BUILD_PID]=1
@@ -1014,6 +1028,138 @@ for invalid in (
     else:
         raise AssertionError(f"JSONC stripper accepted invalid input: {invalid!r}")
 
+
+LOCKIME_TOP_KEYS = {
+    "isEnabled",
+    "enhancedModeEnabled",
+    "defaultSourceID",
+    "defaultAction",
+    "appRules",
+}
+LOCKIME_DEFAULT_ACTIONS = {"lock", "switchOnce"}
+LOCKIME_RULE_KEYS = {"bundleID", "mode", "lockedSourceID"}
+LOCKIME_RULE_MODES = {"locked", "switched", "ignored", "useDefault"}
+
+
+def validate_lockime_rules(data: object) -> None:
+    if not isinstance(data, dict):
+        raise ValueError("LockIME configuration must be a JSON object")
+    unknown_keys = set(data) - LOCKIME_TOP_KEYS
+    if unknown_keys:
+        raise ValueError(f"Unknown LockIME keys: {', '.join(sorted(unknown_keys))}")
+    if not isinstance(data.get("isEnabled"), bool):
+        raise ValueError("LockIME isEnabled must be a boolean")
+    if not isinstance(data.get("enhancedModeEnabled"), bool):
+        raise ValueError("LockIME enhancedModeEnabled must be a boolean")
+    if "defaultSourceID" in data:
+        source_id = data["defaultSourceID"]
+        if not isinstance(source_id, str) or not source_id.strip():
+            raise ValueError("LockIME defaultSourceID must be a non-empty string")
+    if "defaultAction" in data and data["defaultAction"] not in LOCKIME_DEFAULT_ACTIONS:
+        raise ValueError(f"Invalid LockIME defaultAction: {data['defaultAction']!r}")
+    app_rules = data.get("appRules")
+    if not isinstance(app_rules, list):
+        raise ValueError("LockIME appRules must be a list")
+    seen_bundles: set[str] = set()
+    for index, rule in enumerate(app_rules):
+        if not isinstance(rule, dict):
+            raise ValueError(f"LockIME appRules[{index}] must be an object")
+        unknown_rule_keys = set(rule) - LOCKIME_RULE_KEYS
+        if unknown_rule_keys:
+            raise ValueError(
+                f"Unknown LockIME appRules[{index}] keys: {', '.join(sorted(unknown_rule_keys))}"
+            )
+        bundle_id = rule.get("bundleID")
+        if not isinstance(bundle_id, str) or not bundle_id.strip():
+            raise ValueError(f"LockIME appRules[{index}].bundleID must be a non-empty string")
+        if bundle_id in seen_bundles:
+            raise ValueError(f"Duplicate LockIME bundleID: {bundle_id}")
+        seen_bundles.add(bundle_id)
+        mode = rule.get("mode")
+        if mode not in LOCKIME_RULE_MODES:
+            raise ValueError(f"Invalid LockIME appRules[{index}].mode: {mode!r}")
+        if mode in {"locked", "switched"}:
+            locked_source = rule.get("lockedSourceID")
+            if not isinstance(locked_source, str) or not locked_source.strip():
+                raise ValueError(
+                    f"LockIME appRules[{index}].lockedSourceID is required for mode {mode!r}"
+                )
+        elif "lockedSourceID" in rule:
+            locked_source = rule["lockedSourceID"]
+            if not isinstance(locked_source, str) or not locked_source.strip():
+                raise ValueError(
+                    f"LockIME appRules[{index}].lockedSourceID must be a non-empty string"
+                )
+
+
+validate_lockime_rules(
+    {
+        "isEnabled": True,
+        "enhancedModeEnabled": False,
+        "appRules": [
+            {"bundleID": "a.b", "mode": "ignored"},
+            {"bundleID": "c.d", "mode": "useDefault"},
+            {"bundleID": "e.f", "mode": "locked", "lockedSourceID": "com.apple.keylayout.US"},
+        ],
+    }
+)
+for invalid_lockime in (
+    [],
+    {"enhancedModeEnabled": False, "appRules": []},
+    {"isEnabled": 1, "enhancedModeEnabled": False, "appRules": []},
+    {"isEnabled": True, "enhancedModeEnabled": "false", "appRules": []},
+    {"isEnabled": True, "enhancedModeEnabled": False, "appRules": [], "extra": True},
+    {"isEnabled": True, "enhancedModeEnabled": False, "defaultSourceID": "", "appRules": []},
+    {"isEnabled": True, "enhancedModeEnabled": False, "defaultSourceID": None, "appRules": []},
+    {"isEnabled": True, "enhancedModeEnabled": False, "defaultAction": "switched", "appRules": []},
+    {"isEnabled": True, "enhancedModeEnabled": False, "appRules": {}},
+    {"isEnabled": True, "enhancedModeEnabled": False, "appRules": ["bad"]},
+    {
+        "isEnabled": True,
+        "enhancedModeEnabled": False,
+        "appRules": [{"bundleID": "a.b", "mode": "ignored", "extra": 1}],
+    },
+    {
+        "isEnabled": True,
+        "enhancedModeEnabled": False,
+        "appRules": [{"bundleID": " ", "mode": "ignored"}],
+    },
+    {
+        "isEnabled": True,
+        "enhancedModeEnabled": False,
+        "appRules": [{"bundleID": "a.b", "mode": "switchOnce"}],
+    },
+    {
+        "isEnabled": True,
+        "enhancedModeEnabled": False,
+        "appRules": [{"bundleID": "a.b", "mode": "switched"}],
+    },
+    {
+        "isEnabled": True,
+        "enhancedModeEnabled": False,
+        "appRules": [{"bundleID": "a.b", "mode": "locked", "lockedSourceID": ""}],
+    },
+    {
+        "isEnabled": True,
+        "enhancedModeEnabled": False,
+        "appRules": [{"bundleID": "a.b", "mode": "ignored", "lockedSourceID": ""}],
+    },
+    {
+        "isEnabled": True,
+        "enhancedModeEnabled": False,
+        "appRules": [
+            {"bundleID": "a.b", "mode": "ignored"},
+            {"bundleID": "a.b", "mode": "useDefault"},
+        ],
+    },
+):
+    try:
+        validate_lockime_rules(invalid_lockime)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(f"LockIME validator accepted invalid input: {invalid_lockime!r}")
+
 toml_paths: list[tuple[str, Path]] = []
 json_paths: list[tuple[str, Path]] = []
 for name in sys.argv[1:]:
@@ -1040,9 +1186,11 @@ for name, path in json_paths:
     try:
         text = path.read_text(encoding="utf-8")
         if path.suffix == ".jsonc" or name in JSONC_PATHS:
-            parse_jsonc(text)
+            parsed = parse_jsonc(text)
         else:
-            parse_strict_json(text)
+            parsed = parse_strict_json(text)
+        if name == "home/.config/lockime/rules.json":
+            validate_lockime_rules(parsed)
     except Exception as exc:
         sys.stderr.write(f"{name}: {exc}\n")
         sys.exit(1)

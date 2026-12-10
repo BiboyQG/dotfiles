@@ -3,6 +3,9 @@ local icons = require("icons")
 local settings = require("settings")
 local app_icons = require("helpers.app_icons")
 
+local menus_state = package.loaded["items.menus_state"]
+local menus_enabled = menus_state == nil or menus_state.enabled ~= false
+
 local spaces = {}
 local space_brackets = {}
 local space_paddings = {}
@@ -13,9 +16,11 @@ local focus_revision = 0
 local focused_workspace
 local spaces_mode_visible = true
 local full_refresh_running = false
+local full_refresh_started_at = 0
+local refresh_run_id = 0
 local full_refresh_pending = false
 local pending_windows_only = true
-local window_refresh_revision = 0
+local window_retry_pending = false
 local focus_cooldown_active = false
 local focus_refresh_pending = false
 local focus_cooldown_revision = 0
@@ -31,6 +36,9 @@ end
 
 sbar.add("event", "aerospace_workspace_change")
 sbar.add("event", "aerospace_windows_change")
+if menus_enabled then
+  sbar.add("event", "swap_menus_and_spaces")
+end
 
 local function workspace_drawing(workspace)
   return spaces_mode_visible
@@ -48,14 +56,16 @@ local function update_workspace_drawing(workspace)
   space_paddings[workspace]:set({ drawing = drawing })
 end
 
-local function set_selected(workspace, selected)
+local function set_selected(workspace, selected, open_config)
   local drawing = workspace_drawing(workspace)
   local previous = rendered[workspace]
   local drawing_changed = not previous or previous.drawing ~= drawing
   if previous then
+    if previous.selected == selected and not drawing_changed then return end
     previous.selected = selected
     previous.drawing = drawing
   end
+  if open_config then open_config() end
   spaces[workspace]:set({
     drawing = drawing,
     icon = { highlight = selected },
@@ -93,7 +103,7 @@ local function parse_workspaces(rows)
     end
   end
 
-  if found ~= #workspace_names or not focused then return nil end
+  if found ~= #workspace_names then return nil end
   local display_count = 0
   for _ in pairs(display_ids) do display_count = display_count + 1 end
   return displays, focused, display_count
@@ -145,15 +155,24 @@ end
 update_spaces = function(windows_only)
   windows_only = windows_only == true and cached_workspaces ~= nil
   if full_refresh_running then
-    full_refresh_pending = true
-    pending_windows_only = pending_windows_only and windows_only
-    return
+    if os.time() - full_refresh_started_at < 65 then
+      full_refresh_pending = true
+      pending_windows_only = pending_windows_only and windows_only
+      return
+    end
+    windows_only = false
+    full_refresh_pending = false
+    pending_windows_only = true
   end
 
   full_refresh_running = true
+  full_refresh_started_at = os.time()
+  refresh_run_id = refresh_run_id + 1
+  local run_id = refresh_run_id
   local current_focus_revision = focus_revision
 
   local function finish()
+    if run_id ~= refresh_run_id then return end
     full_refresh_running = false
     if full_refresh_pending then
       full_refresh_pending = false
@@ -163,9 +182,15 @@ update_spaces = function(windows_only)
     end
   end
 
+  local command = windows_only and windows_refresh_command or full_refresh_command
+  if cached_workspaces == nil then
+    command = command .. " 2>/dev/null"
+  end
+
   sbar.exec(
-    windows_only and windows_refresh_command or full_refresh_command,
+    command,
     function(result, exit_code)
+      if run_id ~= refresh_run_id then return end
       if exit_code ~= 0 or type(result) ~= "table" then
         schedule_startup_retry()
         finish()
@@ -260,7 +285,8 @@ local function start_focus_cooldown()
   sbar.delay(0.1, function()
     if revision ~= focus_cooldown_revision then return end
     focus_cooldown_active = false
-    if focus_refresh_pending then
+    if window_retry_pending or focus_refresh_pending then
+      window_retry_pending = false
       focus_refresh_pending = false
       update_spaces(true)
       start_focus_cooldown()
@@ -291,40 +317,39 @@ end
 
 local function update_space_windows()
   focus_refresh_pending = false
+  window_retry_pending = true
   update_spaces(true)
-  window_refresh_revision = window_refresh_revision + 1
-  local revision = window_refresh_revision
-  sbar.delay(0.1, function()
-    if revision == window_refresh_revision then
-      focus_refresh_pending = false
-      update_spaces(true)
-    end
-  end)
+  start_focus_cooldown()
 end
 
 local function update_workspace_focus(env)
-  local next_workspace = env.FOCUSED
-  if not known_workspaces[next_workspace] then return end
+  local raw_focused = env and env.FOCUSED
+  if type(raw_focused) ~= "string" or raw_focused == "" then return end
 
-  local previous_workspace = env.PREV
-  if not known_workspaces[previous_workspace] then previous_workspace = focused_workspace end
+  local next_workspace = known_workspaces[raw_focused] and raw_focused or nil
+  local old_focused = focused_workspace
+  local previous_workspace = known_workspaces[env.PREV] and env.PREV or old_focused
 
   focus_revision = focus_revision + 1
-  if next_workspace == focused_workspace
-    and (not previous_workspace or previous_workspace == next_workspace
-      or (rendered[previous_workspace] and not rendered[previous_workspace].selected))
-    and rendered[next_workspace] and rendered[next_workspace].selected
-    and rendered[next_workspace].drawing == workspace_drawing(next_workspace) then
-    return
-  end
-
   focused_workspace = next_workspace
-  sbar.begin_config()
-  if previous_workspace and previous_workspace ~= next_workspace then
-    set_selected(previous_workspace, false)
+
+  local config_opened = false
+  local function open_config()
+    if not config_opened then
+      sbar.begin_config()
+      config_opened = true
+    end
   end
-  set_selected(next_workspace, true)
-  sbar.end_config()
+  if old_focused and old_focused ~= next_workspace then
+    set_selected(old_focused, false, open_config)
+  end
+  if previous_workspace and previous_workspace ~= next_workspace and previous_workspace ~= old_focused then
+    set_selected(previous_workspace, false, open_config)
+  end
+  if next_workspace then
+    set_selected(next_workspace, true, open_config)
+  end
+  if config_opened then sbar.end_config() end
 end
 
 for index, workspace in ipairs(workspace_names) do
@@ -353,11 +378,17 @@ for index, workspace in ipairs(workspace_names) do
       color = colors.bg1,
       border_width = 1,
       height = 26,
-      border_color = colors.black,
+      border_color = colors.bg2,
     },
   })
 
   spaces[workspace] = space
+  rendered[workspace] = {
+    display = 1,
+    drawing = index <= 6,
+    selected = false,
+    icon_line = " —",
+  }
 
   local space_bracket = sbar.add("bracket", { space.name }, {
     display = 1,
@@ -383,7 +414,7 @@ for index, workspace in ipairs(workspace_names) do
     if workspace == focused_workspace then return end
     if env.BUTTON == "right" then
       sbar.exec(
-        "/opt/homebrew/bin/aerospace move-node-to-workspace --focus-follows-window " .. workspace,
+        "/opt/homebrew/bin/aerospace move-node-to-workspace --focus-follows-window --fail-if-noop " .. workspace,
         function(_, exit_code)
           if exit_code == 0 then
             focus_refresh_pending = false
@@ -403,29 +434,6 @@ local space_window_observer = sbar.add("item", {
   updates = true,
 })
 
-local spaces_indicator = sbar.add("item", {
-  updates = true,
-  padding_left = -3,
-  padding_right = 0,
-  icon = {
-    padding_left = 8,
-    padding_right = 9,
-    color = colors.grey,
-    string = icons.switch.on,
-  },
-  label = {
-    width = 0,
-    padding_left = 0,
-    padding_right = 8,
-    string = "Spaces",
-    color = colors.bg1,
-  },
-  background = {
-    color = colors.with_alpha(colors.grey, 0.0),
-    border_color = colors.with_alpha(colors.bg1, 0.0),
-  }
-})
-
 space_window_observer:subscribe({
   "display_change",
   "forced",
@@ -435,44 +443,69 @@ space_window_observer:subscribe("aerospace_windows_change", update_aerospace_win
 space_window_observer:subscribe("space_windows_change", update_space_windows)
 space_window_observer:subscribe("aerospace_workspace_change", update_workspace_focus)
 
-spaces_indicator:subscribe("swap_menus_and_spaces", function()
-  spaces_mode_visible = not spaces_mode_visible
-  sbar.begin_config()
-  spaces_indicator:set({
-    icon = spaces_mode_visible and icons.switch.on or icons.switch.off
+if menus_enabled then
+  local spaces_indicator = sbar.add("item", {
+    updates = true,
+    padding_left = -3,
+    padding_right = 0,
+    icon = {
+      padding_left = 8,
+      padding_right = 9,
+      color = colors.grey,
+      string = icons.switch.on,
+    },
+    label = {
+      width = 0,
+      padding_left = 0,
+      padding_right = 8,
+      string = "Spaces",
+      color = colors.bg1,
+    },
+    background = {
+      color = colors.with_alpha(colors.grey, 0.0),
+      border_color = colors.with_alpha(colors.bg1, 0.0),
+    }
   })
-  for _, workspace in ipairs(workspace_names) do
-    update_workspace_drawing(workspace)
-  end
-  sbar.end_config()
-end)
 
-spaces_indicator:subscribe("mouse.entered", function()
-  sbar.animate("tanh", 30, function()
+  spaces_indicator:subscribe("swap_menus_and_spaces", function()
+    spaces_mode_visible = not spaces_mode_visible
+    sbar.begin_config()
     spaces_indicator:set({
-      background = {
-        color = { alpha = 1.0 },
-        border_color = { alpha = 1.0 },
-      },
-      icon = { color = colors.bg1 },
-      label = { width = "dynamic" }
+      icon = spaces_mode_visible and icons.switch.on or icons.switch.off
     })
+    for _, workspace in ipairs(workspace_names) do
+      update_workspace_drawing(workspace)
+    end
+    sbar.end_config()
   end)
-end)
 
-spaces_indicator:subscribe("mouse.exited", function()
-  sbar.animate("tanh", 30, function()
-    spaces_indicator:set({
-      background = {
-        color = { alpha = 0.0 },
-        border_color = { alpha = 0.0 },
-      },
-      icon = { color = colors.grey },
-      label = { width = 0, }
-    })
+  spaces_indicator:subscribe("mouse.entered", function()
+    sbar.animate("tanh", 30, function()
+      spaces_indicator:set({
+        background = {
+          color = { alpha = 1.0 },
+          border_color = { alpha = 1.0 },
+        },
+        icon = { color = colors.bg1 },
+        label = { width = "dynamic" }
+      })
+    end)
   end)
-end)
 
-spaces_indicator:subscribe("mouse.clicked", function()
-  sbar.trigger("swap_menus_and_spaces")
-end)
+  spaces_indicator:subscribe("mouse.exited", function()
+    sbar.animate("tanh", 30, function()
+      spaces_indicator:set({
+        background = {
+          color = { alpha = 0.0 },
+          border_color = { alpha = 0.0 },
+        },
+        icon = { color = colors.grey },
+        label = { width = 0, }
+      })
+    end)
+  end)
+
+  spaces_indicator:subscribe("mouse.clicked", function()
+    sbar.trigger("swap_menus_and_spaces")
+  end)
+end

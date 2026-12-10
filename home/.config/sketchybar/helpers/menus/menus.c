@@ -26,9 +26,9 @@ static void ax_set_messaging_timeout(void) {
   }
 }
 
-static void ax_require_trusted(void) {
+static void ax_require_trusted(bool prompt) {
   const void *keys[] = { kAXTrustedCheckOptionPrompt };
-  const void *values[] = { kCFBooleanTrue };
+  const void *values[] = { prompt ? kCFBooleanTrue : kCFBooleanFalse };
   CFDictionaryRef options = CFDictionaryCreate(
       kCFAllocatorDefault,
       keys,
@@ -56,9 +56,13 @@ static CFStringRef ax_get_title(AXUIElementRef element) {
   return (CFStringRef)title;
 }
 
-// Returns the visible children of the app's menubar, or NULL. The children
-// hold their own references, so the menubar is released before returning.
-static CFArrayRef ax_copy_menu_items(AXUIElementRef app) {
+// Returns the visible children of the app's menubar, or NULL. When
+// out_menubar is non-NULL and this function succeeds, the caller owns the
+// returned *out_menubar reference alongside the children array.
+static CFArrayRef ax_copy_menu_items(AXUIElementRef app,
+                                     bool prompt,
+                                     AXUIElementRef *out_menubar) {
+  if (out_menubar) *out_menubar = NULL;
   CFTypeRef menubar = NULL;
   CFTypeRef children = NULL;
   AXError error = AXUIElementCopyAttributeValue(app,
@@ -66,7 +70,7 @@ static CFArrayRef ax_copy_menu_items(AXUIElementRef app) {
                                                 &menubar);
   if (error != kAXErrorSuccess || !menubar) {
     if (menubar) CFRelease(menubar);
-    ax_require_trusted();
+    if (error == kAXErrorAPIDisabled) ax_require_trusted(prompt);
     return NULL;
   }
   if (CFGetTypeID(menubar) == AXUIElementGetTypeID()) {
@@ -76,62 +80,99 @@ static CFArrayRef ax_copy_menu_items(AXUIElementRef app) {
   } else {
     error = kAXErrorFailure;
   }
-  CFRelease(menubar);
-  if (children
-      && (error != kAXErrorSuccess
-          || CFGetTypeID(children) != CFArrayGetTypeID())) {
-    CFRelease(children);
-    children = NULL;
+  if (error != kAXErrorSuccess || !children
+      || CFGetTypeID(children) != CFArrayGetTypeID()) {
+    if (children) CFRelease(children);
+    CFRelease(menubar);
+    return NULL;
+  }
+  if (out_menubar) {
+    *out_menubar = (AXUIElementRef)menubar;
+  } else {
+    CFRelease(menubar);
   }
   return (CFArrayRef)children;
 }
 
-static bool ax_select_menu_option(AXUIElementRef app, int id) {
-  CFArrayRef children = ax_copy_menu_items(app);
-  if (!children) return false;
+static bool ax_is_item_selected(AXUIElementRef item) {
+  CFTypeRef selected = NULL;
+  AXError error = AXUIElementCopyAttributeValue(item,
+                                                kAXSelectedAttribute,
+                                                &selected);
+  bool is_open = error == kAXErrorSuccess && selected == kCFBooleanTrue;
+  if (selected) CFRelease(selected);
+  return is_open;
+}
 
-  CFIndex count = CFArrayGetCount(children);
-  bool found = id >= 0 && (CFIndex)id < count;
-  if (found) {
-    AXUIElementRef target =
-        (AXUIElementRef)CFArrayGetValueAtIndex(children, (CFIndex)id);
-    if (!target) {
-      CFRelease(children);
-      return false;
-    }
+static AXUIElementRef ax_copy_open_menu_item(AXUIElementRef menubar,
+                                             CFArrayRef children) {
+  CFTypeRef selected_children = NULL;
+  AXError error = AXUIElementCopyAttributeValue(menubar,
+                                                kAXSelectedChildrenAttribute,
+                                                &selected_children);
+  if (error == kAXErrorSuccess && selected_children
+      && CFGetTypeID(selected_children) == CFArrayGetTypeID()) {
     AXUIElementRef open_item = NULL;
-    for (CFIndex i = 0; i < count; ++i) {
-      AXUIElementRef item = (AXUIElementRef)CFArrayGetValueAtIndex(children, i);
-      if (!item) continue;
-      CFTypeRef selected = NULL;
-      AXError error = AXUIElementCopyAttributeValue(item,
-                                                    kAXSelectedAttribute,
-                                                    &selected);
-      bool is_open = error == kAXErrorSuccess && selected == kCFBooleanTrue;
-      if (selected) CFRelease(selected);
-      if (is_open) {
-        open_item = item;
-        break;
+    if (CFArrayGetCount((CFArrayRef)selected_children) > 0) {
+      CFTypeRef first =
+          CFArrayGetValueAtIndex((CFArrayRef)selected_children, 0);
+      if (first && CFGetTypeID(first) == AXUIElementGetTypeID()) {
+        open_item = (AXUIElementRef)CFRetain(first);
       }
     }
-    if (open_item != NULL && CFEqual(open_item, target)) {
-      AXUIElementPerformAction(open_item, kAXCancelAction);
-      CFRelease(children);
-      return true;
-    }
-    if (open_item) {
-      AXUIElementPerformAction(open_item, kAXCancelAction);
-      usleep(150000);
-    }
-    AXUIElementPerformAction(target, kAXPressAction);
+    CFRelease(selected_children);
+    return open_item;
   }
+  if (selected_children) CFRelease(selected_children);
+
+  CFIndex count = CFArrayGetCount(children);
+  for (CFIndex i = 0; i < count; ++i) {
+    CFTypeRef item = CFArrayGetValueAtIndex(children, i);
+    if (item && CFGetTypeID(item) == AXUIElementGetTypeID()
+        && ax_is_item_selected((AXUIElementRef)item)) {
+      return (AXUIElementRef)CFRetain(item);
+    }
+  }
+  return NULL;
+}
+
+static bool ax_select_menu_option(AXUIElementRef app, int id) {
+  AXUIElementRef menubar = NULL;
+  CFArrayRef children = ax_copy_menu_items(app, true, &menubar);
+  if (!children) return false;
+
+  bool ok = false;
+  CFIndex count = CFArrayGetCount(children);
+  if (id >= 0 && (CFIndex)id < count) {
+    CFTypeRef raw_target = CFArrayGetValueAtIndex(children, (CFIndex)id);
+    if (raw_target && CFGetTypeID(raw_target) == AXUIElementGetTypeID()) {
+      AXUIElementRef target = (AXUIElementRef)raw_target;
+      AXUIElementRef open_item = ax_copy_open_menu_item(menubar, children);
+      if (open_item != NULL && CFEqual(open_item, target)) {
+        ok = AXUIElementPerformAction(open_item, kAXCancelAction)
+             == kAXErrorSuccess;
+      } else {
+        if (open_item != NULL) {
+          AXUIElementPerformAction(open_item, kAXCancelAction);
+          for (int attempt = 0; attempt < 15; ++attempt) {
+            if (!ax_is_item_selected(open_item)) break;
+            usleep(10000);
+          }
+        }
+        ok = AXUIElementPerformAction(target, kAXPressAction)
+             == kAXErrorSuccess;
+      }
+      if (open_item) CFRelease(open_item);
+    }
+  }
+  CFRelease(menubar);
   CFRelease(children);
-  return found;
+  return ok;
 }
 
 // Prints one line per menubar child so line i always maps to child i, which
-// `-s i` clicks; an untitled or empty title prints a single space because the
-// Lua side skips empty lines.
+// `-s i` clicks; embedded CR/LF are scrubbed to spaces, and an untitled or
+// empty title prints a single space because the Lua side skips empty lines.
 static void ax_print_title_line(CFStringRef title) {
   bool printed = false;
   if (title) {
@@ -139,10 +180,13 @@ static void ax_print_title_line(CFStringRef title) {
                            CFStringGetLength(title),
                            kCFStringEncodingUTF8)
                        + 1;
-    char *buffer = malloc((size_t)capacity);
+    char *buffer = capacity > 0 ? malloc((size_t)capacity) : NULL;
     if (buffer
         && CFStringGetCString(title, buffer, capacity, kCFStringEncodingUTF8)
         && buffer[0] != '\0') {
+      for (char *cursor = buffer; *cursor != '\0'; ++cursor) {
+        if (*cursor == '\r' || *cursor == '\n') *cursor = ' ';
+      }
       printf("%s\n", buffer);
       printed = true;
     }
@@ -152,16 +196,20 @@ static void ax_print_title_line(CFStringRef title) {
   if (!printed) printf(" \n");
 }
 
-static void ax_print_menu_options(AXUIElementRef app) {
-  CFArrayRef children = ax_copy_menu_items(app);
-  if (!children) return;
+static bool ax_print_menu_options(AXUIElementRef app) {
+  CFArrayRef children = ax_copy_menu_items(app, false, NULL);
+  if (!children) return false;
 
   CFIndex count = CFArrayGetCount(children);
   for (CFIndex i = 1; i < count; ++i) {
-    AXUIElementRef item = (AXUIElementRef)CFArrayGetValueAtIndex(children, i);
-    ax_print_title_line(ax_get_title(item));
+    CFTypeRef item = CFArrayGetValueAtIndex(children, i);
+    CFStringRef title = (item && CFGetTypeID(item) == AXUIElementGetTypeID())
+                            ? ax_get_title((AXUIElementRef)item)
+                            : NULL;
+    ax_print_title_line(title);
   }
   CFRelease(children);
+  return true;
 }
 
 static AXUIElementRef ax_get_front_app(void) {
@@ -207,17 +255,9 @@ int main(int argc, char **argv) {
 
   ax_set_messaging_timeout();
   AXUIElementRef app = ax_get_front_app();
-  if (!app) {
-    ax_require_trusted();
-    return 1;
-  }
+  if (!app) return 1;
 
-  bool ok = true;
-  if (list) {
-    ax_print_menu_options(app);
-  } else {
-    ok = ax_select_menu_option(app, id);
-  }
+  bool ok = list ? ax_print_menu_options(app) : ax_select_menu_option(app, id);
   CFRelease(app);
   return ok ? 0 : 1;
 }

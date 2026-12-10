@@ -37,13 +37,21 @@ layout.group_padding()
 -- never lags behind the clock. A restart on forced/system_woke bumps the
 -- revision so a timer that fires late after sleep ends its own chain.
 local clock_revision = 0
+local last_icon
 
 local function tick(revision)
   if revision ~= clock_revision then return end
   -- One timestamp for both the label and the delay, so a tick that straddles
   -- a minute boundary cannot draw the old minute and then wait a full minute.
   local now = os.time()
-  cal:set({ icon = os.date("%a. %d %b.", now), label = os.date("%H:%M", now) })
+  local icon = os.date("%a. %d %b.", now)
+  local label = os.date("%H:%M", now)
+  if icon ~= last_icon then
+    last_icon = icon
+    cal:set({ icon = icon, label = label })
+  else
+    cal:set({ label = label })
+  end
   sbar.delay(60 - tonumber(os.date("%S", now)), function() tick(revision) end)
 end
 

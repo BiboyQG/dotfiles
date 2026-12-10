@@ -15,10 +15,30 @@ local function merge(target, source)
   end
 end
 
+local builtin_events = {
+  display_change = true,
+  forced = true,
+  front_app_switched = true,
+  ["mouse.clicked"] = true,
+  ["mouse.entered"] = true,
+  ["mouse.exited"] = true,
+  ["mouse.exited.global"] = true,
+  ["mouse.scrolled"] = true,
+  ["mouse.scrolled.global"] = true,
+  power_source_change = true,
+  routine = true,
+  space_change = true,
+  space_windows_change = true,
+  system_will_sleep = true,
+  system_woke = true,
+  volume_change = true,
+}
+
 local function fake_sbar()
   local state = {
     objects = {},
     brackets = {},
+    events = {},
     subscriptions = {},
     execs = {},
     triggers = {},
@@ -42,6 +62,7 @@ local function fake_sbar()
 
     function object:set(update)
       self.set_count = (self.set_count or 0) + 1
+      self.last_update = update
       state.set_calls = state.set_calls + 1
       if state.config_depth > 0 then
         state.config_sets = state.config_sets + 1
@@ -52,6 +73,10 @@ local function fake_sbar()
     function object:subscribe(events, callback)
       if type(events) == "string" then events = { events } end
       for _, event in ipairs(events) do
+        expect(
+          builtin_events[event] or state.events[event],
+          "subscribed to unregistered custom event: " .. tostring(event)
+        )
         self.callbacks[event] = callback
         state.subscriptions[event] = state.subscriptions[event] or {}
         table.insert(state.subscriptions[event], { object = self, callback = callback })
@@ -66,6 +91,8 @@ local function fake_sbar()
 
   function sbar.add(kind, first, second, third)
     if kind == "event" then
+      expect(type(first) == "string" and first ~= "", "invalid custom event name")
+      state.events[first] = true
       return { name = first }
     end
 
@@ -104,11 +131,15 @@ local function fake_sbar()
   end
 
   function sbar.trigger(event)
+    expect(
+      builtin_events[event] or state.events[event],
+      "triggered unregistered custom event: " .. tostring(event)
+    )
     table.insert(state.triggers, event)
   end
 
   function sbar.remove(target)
-    expect(target == "/volume.device\\.*/", "unexpected remove target " .. target)
+    expect(target == "/^volume\\.device\\..*/", "unexpected remove target " .. target)
     table.insert(state.removed, target)
     for name in pairs(state.objects) do
       if name:match("^volume%.device%.") then state.objects[name] = nil end
@@ -401,7 +432,8 @@ local function test_spaces()
   expect(#state.triggers == trigger_count, "right click emitted a duplicate trigger")
   local right_click_move = state.execs[#state.execs]
   expect(
-    right_click_move.command == "/opt/homebrew/bin/aerospace move-node-to-workspace --focus-follows-window 4",
+    right_click_move.command
+      == "/opt/homebrew/bin/aerospace move-node-to-workspace --focus-follows-window --fail-if-noop 4",
     "right-click move command is incorrect"
   )
   local before_move_callback = #state.execs
@@ -519,6 +551,8 @@ local function test_menus()
   expect(state.objects["menu.1"].properties.drawing == true, "current menus stayed hidden")
   expect(state.objects["menu.3"].properties.drawing == true, "third menu item stayed hidden")
 
+  expect(state.objects["menu.1"].properties.display == "active", "menu items must target the active display")
+
   local menu4_sets = state.objects["menu.4"].set_count or 0
   local begins_before_shrink = state.begin_configs
   state.emit("front_app_switched")
@@ -528,6 +562,14 @@ local function test_menus()
   expect(state.objects["menu.2"].properties.label == "View" and state.objects["menu.2"].properties.drawing == true, "second menu item was not updated")
   expect(state.objects["menu.3"].properties.drawing == false, "trailing menu item was not hidden")
   expect((state.objects["menu.4"].set_count or 0) == menu4_sets, "already hidden menu item received redundant set()")
+
+  -- Non-zero exit_code (e.g. AX timeout in menus -l) must preserve currently drawn menus.
+  local sets_before_failed_menus = state.set_calls
+  state.emit("front_app_switched")
+  state.execs[#state.execs].callback("", 1)
+  expect(state.set_calls == sets_before_failed_menus, "failed menus -l mutated drawn menus")
+  expect(state.objects["menu.1"].properties.drawing == true and state.objects["menu.1"].properties.label == "Shorter App", "failed menus -l hid first menu item")
+  expect(state.objects["menu.2"].properties.drawing == true and state.objects["menu.2"].properties.label == "View", "failed menus -l hid second menu item")
   expect(state.begin_configs == state.end_configs and state.config_depth == 0, "unbalanced menu config transactions")
 end
 
@@ -669,41 +711,88 @@ local function test_focus_refresh()
   expect(#state.execs == before_space_win_execs + 2, "space_windows_change 0.1s retry did not run")
   complete_windows(state, { { workspace = "3", ["app-name"] = "kitty" } })
 
+  -- space_windows_change arms the unified focus cooldown so follow-up
+  -- aerospace_windows_change events within 0.1s coalesce into the single 0.1s
+  -- trailing refresh instead of launching a redundant middle query.
+  state.delays[#state.delays]()
+  local before_unified = #state.execs
   state.emit("space_windows_change")
+  expect(#state.execs == before_unified + 1, "space_windows_change did not run leading query")
   local space_win_retry_2 = state.delays[#state.delays]
   complete_windows(state, { { workspace = "3", ["app-name"] = "kitty" } })
   state.emit("aerospace_windows_change")
-  complete_windows(state, { { workspace = "3", ["app-name"] = "kitty" } })
-  local focus_timer_2 = state.delays[#state.delays]
   state.emit("aerospace_windows_change")
-  local before_trailing_dedup = #state.execs
+  expect(#state.execs == before_unified + 1, "follow-up aerospace_windows_change within 0.1s spawned a middle query")
   space_win_retry_2()
-  expect(#state.execs == before_trailing_dedup + 1, "trailing space_windows_change did not run")
+  expect(#state.execs == before_unified + 2, "unified 0.1s cooldown did not run trailing refresh")
+  complete_windows(state, {
+    { workspace = "3", ["app-name"] = "kitty" },
+    { workspace = "3", ["app-name"] = "Safari" },
+  })
+  expect(state.objects["space.3"].properties.label.string == "KS", "unified trailing refresh missed new window")
+  state.delays[#state.delays]()
+  expect(#state.execs == before_unified + 2, "idle cooldown after unified trailing refresh ran an extra query")
+
+  -- IMMEDIATE=1 during a space_windows_change 0.1s window runs immediately
+  -- while preserving the trailing window-creation retry.
+  local before_imm_window = #state.execs
+  state.emit("space_windows_change")
   complete_windows(state, { { workspace = "3", ["app-name"] = "kitty" } })
-  focus_timer_2()
-  expect(#state.execs == before_trailing_dedup + 1, "trailing space_windows_change did not clear focus_refresh_pending")
+  local superseded_win_timer = state.delays[#state.delays]
+  state.emit("aerospace_windows_change", { IMMEDIATE = "1" })
+  expect(#state.execs == before_imm_window + 2, "IMMEDIATE=1 did not run during space_windows_change cooldown")
+  complete_windows(state, { { workspace = "3", ["app-name"] = "kitty" } })
+  local preserved_win_timer = state.delays[#state.delays]
+  superseded_win_timer()
+  expect(#state.execs == before_imm_window + 2, "superseded space_windows_change timer ran early")
+  preserved_win_timer()
+  expect(#state.execs == before_imm_window + 3, "IMMEDIATE=1 lost the trailing window-creation retry")
+  complete_windows(state, { { workspace = "3", ["app-name"] = "kitty" } })
+  state.delays[#state.delays]()
 end
 
 local function test_space_batching_and_minimal_sets()
   local _, state = fake_sbar()
   dofile(sketchybar_root .. "/items/spaces.lua")
 
+  expect(
+    state.objects["space.2"].properties.background.border_color == "bg2",
+    "unselected spaces must initialize with bg2 border_color"
+  )
+
   -- Before startup topology is cached, space_windows_change falls back to a
-  -- full topology + windows query (including on its 0.1s retry) and switches
-  -- to windows_only once topology succeeds.
+  -- full topology + windows query (with expected login-retry stderr silenced)
+  -- and switches to windows_only without stderr redirection once cached.
   state.emit("space_windows_change")
   expect(#state.execs == 1, "uncached space_windows_change did not fall back to a full query")
+  expect(
+    state.execs[1].command:sub(-12) == " 2>/dev/null",
+    "uncached startup query did not silence expected login-retry stderr"
+  )
   expect(#state.delays == 1 and state.delay_seconds[1] == 0.1, "space_windows_change did not use a 0.1s retry")
   complete_full(state, nil, nil, 1)
   expect(#state.delays == 2 and state.delay_seconds[2] == 1, "failed uncached query did not schedule startup retry")
   state.delays[1]()
   expect(#state.execs == 2, "uncached 0.1s retry did not run a full query")
+  expect(
+    state.execs[2].command:sub(-12) == " 2>/dev/null",
+    "uncached retry did not silence expected login-retry stderr"
+  )
   complete_full(state, workspace_rows(true, "1"), { { workspace = "1", ["app-name"] = "Safari" } })
   expect(state.begin_configs == 1 and state.end_configs == 1, "initial render was not batched into one transaction")
+  expect(
+    state.set_calls == 2 and state.objects["space.2"].set_count == nil and state.objects["space.7"].set_count == nil,
+    "pre-seeded rendered cache did not skip unchanged spaces on initial forced refresh"
+  )
+  state.delays[#state.delays]()
 
   local before_cached_window_event = #state.execs
   state.emit("space_windows_change")
   expect(#state.execs == before_cached_window_event + 1, "cached space_windows_change queried topology again")
+  expect(
+    state.execs[#state.execs].command:find("2>/dev/null", 1, true) == nil,
+    "cached windows query suppressed unexpected runtime stderr"
+  )
   local cached_retry = state.delays[#state.delays]
 
   -- Unchanged refresh sends zero set() calls and opens zero transactions.
@@ -730,6 +819,7 @@ local function test_space_batching_and_minimal_sets()
   expect(state.objects["space.padding.1"].set_count == padding1_sets, "icon-only refresh updated space_paddings")
   expect(state.set_calls == sets_before_noop + 1, "icon-only refresh touched unexpected objects")
   expect(state.begin_configs == begins_before_noop + 1 and state.end_configs == begins_before_noop + 1, "icon-only refresh did not batch cleanly")
+  state.delays[#state.delays]()
 
   -- When drawing changes too (single-screen workspace 7 gaining a window),
   -- space.7, its bracket, and its padding all update in one transaction.
@@ -749,11 +839,12 @@ local function test_space_batching_and_minimal_sets()
   expect(state.begin_configs == begins_before_ws7 + 1 and state.end_configs == begins_before_ws7 + 1, "drawing change was not batched")
 
   -- Focus and mode swaps each execute inside one balanced config transaction,
-  -- while an unknown or already-selected workspace focus event opens zero
+  -- while a missing/empty or already-selected workspace focus event opens zero
   -- transactions and revealing an empty workspace avoids duplicate set() calls.
   local begins_before_focus = state.begin_configs
-  state.emit("aerospace_workspace_change", { FOCUSED = "unknown", PREV = "1" })
-  expect(state.begin_configs == begins_before_focus, "invalid focus change opened a config transaction")
+  state.emit("aerospace_workspace_change", {})
+  state.emit("aerospace_workspace_change", { FOCUSED = "", PREV = "1" })
+  expect(state.begin_configs == begins_before_focus, "empty focus change opened a config transaction")
   state.emit("aerospace_workspace_change", { FOCUSED = "2", PREV = "1" })
   expect(state.begin_configs == begins_before_focus + 1 and state.end_configs == begins_before_focus + 1, "focus change was not batched")
   local sets_before_same_focus = state.set_calls
@@ -857,8 +948,8 @@ local function test_battery()
   expect(battery.properties.updates == true, "battery must keep updates enabled while hidden for UPS hotplug")
   expect(battery.properties.update_freq == 0, "battery must start with update_freq = 0 until a battery is detected")
 
-  local function report(text)
-    state.execs[#state.execs].callback(text)
+  local function report(text, exit_code)
+    state.execs[#state.execs].callback(text, exit_code)
   end
 
   local sets_before_initial_exit = state.set_calls
@@ -927,6 +1018,10 @@ local function test_battery()
   expect(battery.properties.popup.drawing == true, "click did not open the popup")
   expect(#state.execs == before_click + 1 and state.execs[#state.execs].command == "pmset -g batt", "opening the popup did not query pmset")
   report("Now drawing from 'Battery Power'\n -InternalBattery-0 (id=123)\t60%; discharging; 3:20 remaining present: true\n")
+  expect(
+    battery.properties.icon.string == "B50" and battery.properties.label.string == "60%",
+    "opening popup did not refresh battery bar icon and percentage"
+  )
   expect(remaining.properties.icon.string == "Time remaining:" and remaining.properties.label.string == "3:20h", "popup estimate is wrong")
   state.emit_object("widgets.battery", "mouse.exited.global", {})
   expect(battery.properties.popup.drawing == false, "leaving the bar did not close the popup")
@@ -957,6 +1052,39 @@ local function test_battery()
   expect(battery.properties.drawing == true and battery.properties.update_freq == 180, "UPS hotplug did not restore battery drawing and polling")
   expect(bracket.properties.drawing == true and padding.properties.drawing == true, "UPS hotplug did not restore battery group")
   expect(battery.properties.icon.string == "CHARGING" and battery.properties.label.string == "90%", "UPS hotplug did not render status")
+
+  -- Non-zero pmset exit codes and malformed/empty output without the pmset
+  -- power-source header must preserve last-good battery state instead of
+  -- mistaking the laptop for a desktop Mac.
+  local sets_before_batt_errors = state.set_calls
+  state.emit("routine")
+  report("Now drawing from 'AC Power'\n", 1)
+  state.emit("routine")
+  report("", 1)
+  state.emit("routine")
+  report("", 0)
+  state.emit("routine")
+  report("pmset: transient IOKit error\n", 0)
+  expect(state.set_calls == sets_before_batt_errors, "failed or malformed pmset output mutated battery state")
+  expect(battery.properties.drawing == true and battery.properties.update_freq == 180, "failed pmset hid battery or disabled polling")
+
+  -- Overlapping routine and popup-open pmset calls share battery_revision so
+  -- an out-of-order stale completion cannot overwrite the newer reading.
+  state.emit("routine")
+  local stale_batt_call = state.execs[#state.execs]
+  state.emit_object("widgets.battery", "mouse.clicked", {})
+  local fresh_batt_call = state.execs[#state.execs]
+  fresh_batt_call.callback(
+    "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=123)\t42%; discharging; 2:15 remaining present: true\n",
+    0
+  )
+  expect(battery.properties.label.string == "42%" and remaining.properties.label.string == "2:15h", "fresh popup battery query did not render")
+  local sets_after_fresh_batt = state.set_calls
+  stale_batt_call.callback(
+    "Now drawing from 'AC Power'\n -InternalBattery-0 (id=123)\t99%; charging; 0:01 remaining present: true\n",
+    0
+  )
+  expect(state.set_calls == sets_after_fresh_batt and battery.properties.label.string == "42%", "stale out-of-order pmset overwrote newer state")
   expect(state.begin_configs == state.end_configs and state.config_depth == 0, "unbalanced battery config transactions")
 end
 
@@ -1052,6 +1180,15 @@ local function test_volume()
   current_query.callback("Headphones\n", 0)
   expect(state.begin_configs == begins_before_devices + 1 and state.end_configs == begins_before_devices + 1, "device items were not added in one transaction")
   expect(state.objects["volume.device.1"].properties.label.color == "white", "current device is not highlighted")
+  expect(
+    state.objects["volume.device.0"].properties.click_script:find(
+      "sketchybar --set '/^volume\\.device\\..*/' label.color=grey --set \"$NAME\" label.color=white",
+      1,
+      true
+    ) ~= nil,
+    "device click_script did not quote anchored regex and $NAME: "
+      .. tostring(state.objects["volume.device.0"].properties.click_script)
+  )
   mid_list.callback("Detached Device\n", 0)
   expect(state.objects["volume.device.0"].properties.label.string == "Speakers", "old device list replaced the current session")
   expect(state.objects["volume.device.1"].properties.label.string == "Headphones", "old list removed the current device")
@@ -1200,6 +1337,122 @@ local function test_volume()
     "scroll up from 0% did not apply 1%"
   )
   state.execs[#state.execs].callback("", 0)
+
+  -- Non-zero exit_code must preserve current_volume, drop queued target_volume
+  -- instead of looping failing calls, and allow subsequent scrolls from actual volume.
+  state.emit_object("widgets.volume1", "volume_change", { INFO = "40" })
+  local before_failed_vol = #state.execs
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "1" } })
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "1" } })
+  expect(#state.execs == before_failed_vol + 1, "queued scroll started concurrent volume set")
+  state.execs[#state.execs].callback("error", 1)
+  expect(#state.execs == before_failed_vol + 1, "failed volume set chained another queued volume set")
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "1" } })
+  expect(
+    state.execs[#state.execs].command == "/opt/homebrew/bin/aerospace volume set 50 --no-gui",
+    "failed volume set corrupted current_volume: " .. state.execs[#state.execs].command
+  )
+  state.execs[#state.execs].callback("", 0)
+
+  -- Mid-flight matching volume_change preserves coalesced target_volume, while
+  -- a diverging external volume_change cancels queued scroll targets and keeps
+  -- the external current_volume when the in-flight call finishes.
+  state.emit_object("widgets.volume1", "volume_change", { INFO = "50" })
+  local before_midflight = #state.execs
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "1" } })
+  local matching_flight = state.execs[#state.execs]
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "1" } })
+  state.emit_object("widgets.volume1", "volume_change", { INFO = "60" })
+  matching_flight.callback("", 0)
+  expect(#state.execs == before_midflight + 2, "matching mid-flight volume_change dropped coalesced target")
+  local diverging_flight = state.execs[#state.execs]
+  expect(
+    diverging_flight.command == "/opt/homebrew/bin/aerospace volume set 70 --no-gui",
+    "matching mid-flight target is wrong: " .. diverging_flight.command
+  )
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "1" } })
+  state.emit_object("widgets.volume1", "volume_change", { INFO = "25" })
+  local execs_after_external = #state.execs
+  diverging_flight.callback("", 0)
+  expect(#state.execs == execs_after_external, "external mid-flight volume_change did not cancel queued scroll target")
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "1" } })
+  expect(
+    state.execs[#state.execs].command == "/opt/homebrew/bin/aerospace volume set 35 --no-gui",
+    "completed stale flight overwrote external current_volume: " .. state.execs[#state.execs].command
+  )
+  state.execs[#state.execs].callback("", 0)
+
+  -- Chained scroll steps where sbar.exec completes before CoreAudio's async
+  -- volume_change echo: a delayed echo of the immediately preceding step must
+  -- update the bar UI without wiping target_volume or blocking current_volume,
+  -- whereas a second identical volume_change is treated as external divergence.
+  state.emit_object("widgets.volume1", "volume_change", { INFO = "50" })
+  local before_echo_chain = #state.execs
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "1" } })
+  local step60 = state.execs[#state.execs]
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "1" } })
+  step60.callback("", 0)
+  expect(#state.execs == before_echo_chain + 2, "step60 completion did not chain step70")
+  local step70 = state.execs[#state.execs]
+  expect(
+    step70.command == "/opt/homebrew/bin/aerospace volume set 70 --no-gui",
+    "chained step70 command is wrong: " .. step70.command
+  )
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "1" } })
+  state.emit_object("widgets.volume1", "volume_change", { INFO = "60" })
+  expect(percent.properties.label == "60%", "delayed step60 echo did not update bar label")
+  step70.callback("", 0)
+  expect(#state.execs == before_echo_chain + 3, "delayed step60 echo wiped queued step80 target")
+  local step80 = state.execs[#state.execs]
+  expect(
+    step80.command == "/opt/homebrew/bin/aerospace volume set 80 --no-gui",
+    "chained step80 command is wrong: " .. step80.command
+  )
+  state.emit_object("widgets.volume1", "volume_change", { INFO = "70" })
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "1" } })
+  state.emit_object("widgets.volume1", "volume_change", { INFO = "70" })
+  local after_second_70 = #state.execs
+  step80.callback("", 0)
+  expect(#state.execs == after_second_70, "second external 70 during step80 did not cancel queued step90")
+
+  -- 65s stale-lock recovery (without sbar.delay timers) when SbarLua drops a
+  -- timed-out callback after 60s SIGALRM.
+  local real_time = os.time
+  local now = 2000
+  local ok, err = pcall(function()
+    os.time = function() return now end
+    state.emit_object("widgets.volume1", "volume_change", { INFO = "50" })
+    local delays_before_stale = #state.delays
+    local execs_before_stale = #state.execs
+    state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "1" } })
+    local hung_flight = state.execs[#state.execs]
+    expect(#state.execs == execs_before_stale + 1, "initial scroll before hang did not run")
+    now = 2064
+    state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "1" } })
+    expect(#state.execs == execs_before_stale + 1, "in-flight lock expired before 65s")
+    now = 2065
+    state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "1" } })
+    expect(#state.execs == execs_before_stale + 2, "65s stale volume lock did not recover")
+    expect(#state.delays == delays_before_stale, "volume stale-lock guard added a timer")
+    local recovered_flight = state.execs[#state.execs]
+    expect(
+      recovered_flight.command == "/opt/homebrew/bin/aerospace volume set 60 --no-gui",
+      "recovered scroll used stale target instead of current_volume: " .. recovered_flight.command
+    )
+    hung_flight.callback("", 0)
+    state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "1" } })
+    expect(#state.execs == execs_before_stale + 2, "late hung callback unlocked active recovered flight")
+    recovered_flight.callback("", 0)
+    expect(
+      #state.execs == execs_before_stale + 3
+        and state.execs[#state.execs].command == "/opt/homebrew/bin/aerospace volume set 70 --no-gui",
+      "recovered flight did not apply follow-up scroll"
+    )
+    state.execs[#state.execs].callback("", 0)
+  end)
+  os.time = real_time
+  if not ok then error(err, 0) end
+
   expect(state.begin_configs == state.end_configs and state.config_depth == 0, "unbalanced volume config transactions")
 end
 
@@ -1231,12 +1484,49 @@ local function test_calendar()
   expect(#state.delays == 3 and calendar.set_count == sets, "stale minute timer kept ticking")
   state.delays[3]()
   expect(#state.delays == 4 and calendar.set_count == sets + 1, "current minute timer stopped ticking")
+
+  -- Ordinary minute ticks send only label without resending unchanged date icon;
+  -- date rollover resends both icon and label.
+  local real_time = os.time
+  local real_date = os.date
+  local fake_clock = { icon = "Wed. 10 Dec.", label = "23:58", sec = "10" }
+  local ok, err = pcall(function()
+    os.time = function() return 1000 end
+    os.date = function(fmt)
+      if fmt == "%a. %d %b." then return fake_clock.icon end
+      if fmt == "%H:%M" then return fake_clock.label end
+      if fmt == "%S" then return fake_clock.sec end
+      return real_date(fmt)
+    end
+    state.emit("system_woke")
+    expect(
+      calendar.last_update.icon == "Wed. 10 Dec." and calendar.last_update.label == "23:58",
+      "initial tick for new date did not set both icon and label"
+    )
+    fake_clock.label = "23:59"
+    state.delays[#state.delays]()
+    expect(
+      calendar.last_update.icon == nil and calendar.last_update.label == "23:59",
+      "same-date minute tick resent unchanged icon"
+    )
+    fake_clock.icon = "Thu. 11 Dec."
+    fake_clock.label = "00:00"
+    state.delays[#state.delays]()
+    expect(
+      calendar.last_update.icon == "Thu. 11 Dec." and calendar.last_update.label == "00:00",
+      "midnight rollover did not update date icon"
+    )
+  end)
+  os.time = real_time
+  os.date = real_date
+  if not ok then error(err, 0) end
 end
 
 local function test_items_init()
   local item_modules = {
     "items.apple",
     "items.menus",
+    "items.menus_state",
     "items.spaces",
     "items.front_app",
     "items.calendar",
@@ -1254,6 +1544,20 @@ local function test_items_init()
     end
   end
 
+  -- Enforce custom-event registration in fake_sbar for both subscribe and trigger.
+  do
+    local sbar_check = fake_sbar()
+    local probe_item = sbar_check.add("item", "probe.item", {})
+    local sub_ok = pcall(function()
+      probe_item:subscribe("unregistered_custom_event", function() end)
+    end)
+    expect(not sub_ok, "fake_sbar allowed subscribing to an unregistered custom event")
+    local trig_ok = pcall(function()
+      sbar_check.trigger("unregistered_custom_event")
+    end)
+    expect(not trig_ok, "fake_sbar allowed triggering an unregistered custom event")
+  end
+
   local ok, err = pcall(function()
     package.path = sketchybar_root .. "/?.lua;" .. sketchybar_root .. "/?/init.lua;" .. real_path
     os.execute = function()
@@ -1262,10 +1566,15 @@ local function test_items_init()
 
     local closed = false
     local opened_mode
+    local read_bytes
     io.open = function(path, mode)
       if path == expected_menus_path then
         opened_mode = mode
         return {
+          read = function(_, count)
+            read_bytes = count
+            return "\xCF"
+          end,
           close = function() closed = true end,
         }
       end
@@ -1277,6 +1586,7 @@ local function test_items_init()
     dofile(sketchybar_root .. "/items/init.lua")
     sbar.end_config()
     expect(opened_mode == "rb", "items/init.lua did not probe menus helper in rb mode")
+    expect(read_bytes == 1, "items/init.lua did not read 1 byte to reject directories")
     expect(closed, "items/init.lua did not close the menus file handle")
     expect(state.objects["menu.1"] ~= nil, "items/init.lua skipped menus when helper exists")
     expect(
@@ -1285,7 +1595,49 @@ local function test_items_init()
       end) ~= nil,
       "items/init.lua skipped apple item when helper exists"
     )
+    expect(
+      find_object(state, function(object)
+        return type(object.properties.label) == "table" and object.properties.label.string == "Spaces"
+      end) ~= nil,
+      "items/init.lua skipped spaces_indicator when helper exists"
+    )
+    expect(state.objects["front_app"].callbacks["mouse.clicked"] ~= nil, "front_app lost menu toggle click when helper exists")
     expect(state.objects["space.1"] ~= nil and state.objects["front_app"] ~= nil, "items/init.lua missed core items")
+
+    local function expect_disabled_menus(state_no_menus, label)
+      expect(state_no_menus.objects["menu.1"] == nil, label .. ": loaded menus")
+      expect(
+        find_object(state_no_menus, function(object)
+          return object.properties.click_script == "$HOME/.local/libexec/sketchybar/menus -s 0"
+        end) == nil,
+        label .. ": loaded apple item"
+      )
+      expect(
+        find_object(state_no_menus, function(object)
+          return object.properties.position == "left"
+            and object.properties.width == 5
+            and object.properties.display == nil
+        end) ~= nil,
+        label .. ": missing 5pt left spacer"
+      )
+      expect(
+        find_object(state_no_menus, function(object)
+          return type(object.properties.label) == "table" and object.properties.label.string == "Spaces"
+        end) == nil,
+        label .. ": created spaces_indicator without menus"
+      )
+      expect(state_no_menus.events.swap_menus_and_spaces == nil, label .. ": registered swap_menus_and_spaces without menus")
+      expect(
+        state_no_menus.objects["front_app"].callbacks["mouse.clicked"] == nil,
+        label .. ": attached front_app swap click without menus"
+      )
+      expect(
+        state_no_menus.objects["space.1"] ~= nil and state_no_menus.objects["front_app"] ~= nil,
+        label .. ": missed core items"
+      )
+      state_no_menus.emit("front_app_switched", { INFO = "kitty" })
+      expect(state_no_menus.objects["front_app"].properties.label.string == "kitty", label .. ": front_app_switched broke")
+    end
 
     io.open = function(path, mode)
       if path == expected_menus_path then return nil end
@@ -1296,14 +1648,25 @@ local function test_items_init()
     sbar.begin_config()
     dofile(sketchybar_root .. "/items/init.lua")
     sbar.end_config()
-    expect(state.objects["menu.1"] == nil, "items/init.lua loaded menus when helper is absent")
-    expect(
-      find_object(state, function(object)
-        return object.properties.click_script == "$HOME/.local/libexec/sketchybar/menus -s 0"
-      end) == nil,
-      "items/init.lua loaded apple item when helper is absent"
-    )
-    expect(state.objects["space.1"] ~= nil and state.objects["front_app"] ~= nil, "items/init.lua missed core items without menus")
+    expect_disabled_menus(state, "missing menus helper")
+
+    local dir_closed = false
+    io.open = function(path, mode)
+      if path == expected_menus_path then
+        return {
+          read = function() return nil, "Is a directory", 21 end,
+          close = function() dir_closed = true end,
+        }
+      end
+      return real_open(path, mode)
+    end
+    reset_item_modules()
+    sbar, state = fake_sbar()
+    sbar.begin_config()
+    dofile(sketchybar_root .. "/items/init.lua")
+    sbar.end_config()
+    expect(dir_closed, "items/init.lua did not close directory handle")
+    expect_disabled_menus(state, "directory menus path")
   end)
 
   reset_item_modules()
@@ -1373,11 +1736,168 @@ local function test_spaces_nil_fields_do_not_deadlock()
   expect(state.begin_configs == state.end_configs and state.config_depth == 0, "unbalanced config transactions after nil-field recovery")
 end
 
+local function test_spaces_focus_adhoc_and_stale_lock()
+  local real_time = os.time
+  local now = 1000
+  local ok, err = pcall(function()
+    os.time = function() return now end
+    local _, state = fake_sbar()
+    dofile(sketchybar_root .. "/items/spaces.lua")
+
+    -- Ad-hoc focused workspace at startup with empty 1..10 opens zero empty
+    -- transactions and highlights none of 1..10.
+    local adhoc_startup = workspace_rows(true, "scratch")
+    table.insert(adhoc_startup, {
+      workspace = "scratch",
+      ["workspace-is-focused"] = true,
+      ["monitor-appkit-nsscreen-screens-id"] = 1,
+    })
+    state.emit("forced")
+    complete_full(state, adhoc_startup, {})
+    expect(state.set_calls == 0 and state.begin_configs == 0, "unchanged ad-hoc startup sent IPC")
+    expect(
+      state.execs[1].command:sub(-12) == " 2>/dev/null",
+      "startup query lacked 2>/dev/null"
+    )
+
+    -- Subsequent full refresh onto ad-hoc workspace updates topology & icons
+    -- cleanly (without 2>/dev/null) and clears prior 1..10 highlight.
+    state.emit("aerospace_workspace_change", { FOCUSED = "2", PREV = "scratch" })
+    expect(state.objects["space.2"].properties.icon.highlight == true, "focusing 2 from ad-hoc failed")
+    local adhoc_dual = workspace_rows(false, "scratch")
+    table.insert(adhoc_dual, {
+      workspace = "scratch",
+      ["workspace-is-focused"] = true,
+      ["monitor-appkit-nsscreen-screens-id"] = 1,
+    })
+    state.emit("display_change")
+    expect(
+      state.execs[#state.execs].command:find("2>/dev/null", 1, true) == nil,
+      "post-startup full refresh suppressed stderr"
+    )
+    complete_full(state, adhoc_dual, { { workspace = "2", ["app-name"] = "Arc" } })
+    expect(state.objects["space.1"].properties.display == 2, "ad-hoc focused refresh skipped topology")
+    expect(state.objects["space.2"].properties.label.string == "A", "ad-hoc focused refresh skipped icons")
+    for index = 1, 10 do
+      local hi = state.objects["space." .. index].properties.icon.highlight
+      expect(not hi, "workspace " .. index .. " stayed highlighted on ad-hoc focus")
+    end
+
+    -- Out-of-order / mismatched PREV workspace focus events never leave two
+    -- workspaces highlighted simultaneously.
+    state.emit("aerospace_workspace_change", { FOCUSED = "2", PREV = "scratch" })
+    local space3_sets = state.objects["space.3"].set_count or 0
+    state.emit("aerospace_workspace_change", { FOCUSED = "4", PREV = "3" })
+    expect(state.objects["space.2"].properties.icon.highlight == false, "mismatched PREV left old_focused highlighted")
+    expect((state.objects["space.3"].set_count or 0) == space3_sets, "already unselected PREV received redundant set()")
+    expect(state.objects["space.4"].properties.icon.highlight == true, "new focus 4 not highlighted")
+
+    state.emit("aerospace_workspace_change", { FOCUSED = "3", PREV = "2" })
+    expect(state.objects["space.4"].properties.icon.highlight == false, "out-of-order event left space.4 highlighted")
+    expect(state.objects["space.2"].properties.icon.highlight == false, "out-of-order PREV became highlighted")
+    expect(state.objects["space.3"].properties.icon.highlight == true, "out-of-order target space.3 not highlighted")
+
+    -- Switching to an ad-hoc workspace via aerospace_workspace_change clears
+    -- focused_workspace, hides single-screen empty 7..10, re-enables clicking
+    -- the prior space to return, and prevents in-flight full refreshes from
+    -- resurrecting stale persistent focus.
+    complete_full(state, workspace_rows(true, "3"), {})
+    state.emit("aerospace_workspace_change", { FOCUSED = "8", PREV = "3" })
+    expect(
+      state.objects["space.8"].properties.icon.highlight == true
+        and state.objects["space.8"].properties.drawing == true,
+      "empty space.8 did not highlight and draw on focus"
+    )
+    state.emit("forced")
+    state.emit("aerospace_workspace_change", { FOCUSED = "2", PREV = "8" })
+    state.emit("aerospace_workspace_change", { FOCUSED = "scratch", PREV = "2" })
+    expect(state.objects["space.2"].properties.icon.highlight == false, "ad-hoc focus event left space.2 highlighted")
+    expect(
+      state.objects["space.8"].properties.icon.highlight == false
+        and state.objects["space.8"].properties.drawing == false,
+      "ad-hoc transition left empty space.8 highlighted or drawn"
+    )
+    local begins_before_adhoc_hop = state.begin_configs
+    state.emit("aerospace_workspace_change", { FOCUSED = "scratch2", PREV = "scratch" })
+    expect(state.begin_configs == begins_before_adhoc_hop, "ad-hoc to ad-hoc focus opened an empty transaction")
+
+    complete_full(state, workspace_rows(true, "2"), {})
+    expect(state.objects["space.2"].properties.icon.highlight == false, "in-flight full refresh resurrected stale persistent focus over ad-hoc focus")
+    local before_return_click = #state.execs
+    state.emit_object("space.2", "mouse.clicked", { BUTTON = "left" })
+    expect(
+      #state.execs == before_return_click + 1
+        and state.execs[#state.execs].command == "/opt/homebrew/bin/aerospace workspace 2",
+      "clicking prior space from ad-hoc workspace was blocked"
+    )
+    state.emit("aerospace_workspace_change", { FOCUSED = "3", PREV = "scratch2" })
+
+    -- 65s stale-lock recovery when an unqueued full refresh (display_change)
+    -- hangs >= 65s and aerospace_windows_change triggers recovery: recovery
+    -- must still run a full topology + windows refresh instead of downgrading
+    -- to windows_only against stale cached_workspaces.
+    now = 900
+    state.emit("display_change")
+    local hung_topology_call = state.execs[#state.execs]
+    now = 965
+    state.emit("aerospace_windows_change")
+    expect(
+      state.execs[#state.execs].command:find("aerospace eval", 1, true) ~= nil,
+      "65s recovery from hung full refresh downgraded to windows_only"
+    )
+    state.delays[#state.delays]()
+    hung_topology_call.callback({ workspaces = workspace_rows(false, "1"), windows = {} }, 0)
+    expect(state.objects["space.1"].properties.display == 1, "expired hung full refresh mutated topology")
+    complete_full(state, workspace_rows(true, "3"), {})
+
+    -- 65s stale-lock recovery (without sbar.delay timers): an in-flight query
+    -- whose callback was dropped by SbarLua's 60s SIGALRM expires at >= 65s,
+    -- preserves any queued full refresh, and ignores late callbacks from the
+    -- expired run_id.
+    local delays_before_hang = #state.delays
+    local execs_before_hang = #state.execs
+    now = 1000
+    state.emit("aerospace_windows_change", { IMMEDIATE = "1" })
+    local hung_call = state.execs[#state.execs]
+    local delays_after_arm = #state.delays
+    expect(delays_after_arm == delays_before_hang + 1, "IMMEDIATE=1 did not arm its single 0.1s cooldown")
+    state.delays[#state.delays]()
+
+    now = 1064
+    state.emit("display_change")
+    expect(#state.execs == execs_before_hang + 1, "refresh lock expired before 65s")
+
+    now = 1065
+    state.emit("aerospace_windows_change")
+    expect(#state.execs == execs_before_hang + 2, "65s stale spaces lock did not recover")
+    -- Absorbed queued display_change must force a full refresh rather than windows_only.
+    local recovered_call = state.execs[#state.execs]
+    expect(recovered_call.command:find("aerospace eval", 1, true) ~= nil, "stale lock recovery lost queued full refresh")
+    -- No extra watchdog timer was scheduled by update_spaces (only the standard 0.1s focus cooldown).
+    expect(#state.delays == delays_after_arm + 1, "update_spaces added a watchdog delay timer")
+
+    -- Late callback from expired run_id must be ignored completely.
+    hung_call.callback({ { workspace = "3", ["app-name"] = "Safari" } }, 0)
+    expect(state.objects["space.3"].properties.label.string == " —", "expired run_id callback mutated state")
+    state.emit("forced")
+    expect(#state.execs == execs_before_hang + 2, "expired run_id callback cleared active refresh lock")
+
+    complete_full(state, workspace_rows(true, "3"), { { workspace = "3", ["app-name"] = "kitty" } })
+    expect(state.objects["space.3"].properties.label.string == "K", "recovered full refresh did not apply")
+    expect(#state.execs == execs_before_hang + 3, "queued forced refresh during recovered flight did not flush")
+    complete_full(state, workspace_rows(true, "3"), { { workspace = "3", ["app-name"] = "kitty" } })
+    expect(state.begin_configs == state.end_configs and state.config_depth == 0, "unbalanced transactions after stale-lock recovery")
+  end)
+  os.time = real_time
+  if not ok then error(err, 0) end
+end
+
 test_items_init()
 test_spaces()
 test_space_visibility()
 test_spaces_startup_retry()
 test_spaces_nil_fields_do_not_deadlock()
+test_spaces_focus_adhoc_and_stale_lock()
 test_menus()
 test_focus_refresh()
 test_space_batching_and_minimal_sets()

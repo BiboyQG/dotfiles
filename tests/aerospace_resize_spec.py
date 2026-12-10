@@ -2,7 +2,6 @@
 import fcntl
 import os
 from pathlib import Path
-import select
 import signal
 import subprocess
 import sys
@@ -54,7 +53,20 @@ run_subcommand() {
   case "${1:-}" in
     list-windows)
       if [[ -n "$focused" ]]; then
-        print -r -- "$focused"
+        local fmt="%{window-id}" prev_is_fmt=false
+        for arg in "$@"; do
+          if [[ "$prev_is_fmt" == true ]]; then
+            fmt="$arg"
+            prev_is_fmt=false
+          elif [[ "$arg" == "--format" ]]; then
+            prev_is_fmt=true
+          fi
+        done
+        local id_tok='%{window-id}' layout_tok='%{window-layout}' fs_tok='%{window-is-fullscreen}'
+        local out="${fmt//$id_tok/$focused}"
+        out="${out//$layout_tok/${RESIZE_LAYOUT:-h_tiles}}"
+        out="${out//$fs_tok/${RESIZE_FULLSCREEN:-false}}"
+        print -r -- "$out"
       fi
       ;;
     focus)
@@ -300,21 +312,6 @@ class ResizeTests(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, command + " did not start")
             time.sleep(0.005)
 
-    def wait_for_contender(self, process):
-        # Observe acquisition with xtrace so the test does not race the second
-        # process's startup. Reading focus before acquisition is itself a bug.
-        deadline = time.monotonic() + 5
-        trace = ""
-        while "zsystem flock" not in trace:
-            remaining = deadline - time.monotonic()
-            self.assertGreater(remaining, 0, trace)
-            ready, _, _ = select.select([process.stderr], [], [], remaining)
-            self.assertTrue(ready, trace)
-            chunk = os.read(process.stderr.fileno(), 4096).decode()
-            self.assertTrue(chunk, trace)
-            trace += chunk
-            self.assertNotIn("list-windows", trace, "contender read the temporary probe focus")
-
     def test_dimensions_and_boundary(self):
         cases = []
         for direction, dimension in (("left", "width"), ("right", "width"),
@@ -347,7 +344,12 @@ class ResizeTests(unittest.TestCase):
                     direction,
                 ]
                 expected_calls = [
-                    ["list-windows", "--focused", "--format", "%{window-id}"],
+                    [
+                        "list-windows",
+                        "--focused",
+                        "--format",
+                        "%{window-id} %{window-layout} %{window-is-fullscreen}",
+                    ],
                     probe_focus,
                 ]
                 if not boundary:
@@ -372,30 +374,59 @@ class ResizeTests(unittest.TestCase):
         self.finish(self.start("invalid"), expected=2)
         self.assertEqual(self.state()["calls"], [])
 
-    def test_repeated_hotkey_waits_for_original_focus(self):
+    def test_non_resizable_and_non_numeric_windows(self):
+        for focused, options in (
+            ("1", {"RESIZE_LAYOUT": "floating"}),
+            ("1", {"RESIZE_FULLSCREEN": "true"}),
+            ("1", {"RESIZE_LAYOUT": "floating", "RESIZE_FULLSCREEN": "true"}),
+            ("abc", {}),
+            ("-1", {}),
+        ):
+            with self.subTest(focused=focused, options=options):
+                self.set_state(focused)
+                self.finish(self.start(**options))
+                state = self.state()
+                self.assertEqual([spawn["args"][0] for spawn in state["spawns"]], ["list-windows"])
+                self.assertEqual(len(state["calls"]), 1)
+
+    def test_repeated_hotkey_drops_contender_without_queuing(self):
         first = self.start(RESIZE_LABEL="first", RESIZE_PAUSE="1")
         self.wait_for_command()
         self.assertEqual(self.state()["focused"], "2")
         second = self.start(trace=True, RESIZE_LABEL="second")
-        self.wait_for_contender(second)
-        self.assertFalse(any(call["label"] == "second" for call in self.state()["calls"]))
+        second_stdout, second_stderr = second.communicate(timeout=5)
+        self.assertEqual(second.returncode, 0, (second_stdout, second_stderr))
+        self.assertIn("zsystem flock", second_stderr)
+        self.assertNotIn("list-windows", second_stderr, "contender read the temporary probe focus")
+        quiet = self.start(RESIZE_LABEL="quiet")
+        quiet_stdout, quiet_stderr = quiet.communicate(timeout=5)
+        self.assertEqual((quiet.returncode, quiet_stdout, quiet_stderr), (0, "", ""))
+        self.assertFalse(any(call["label"] in {"second", "quiet"} for call in self.state()["calls"]))
+        self.assertFalse(any(spawn["label"] in {"second", "quiet"} for spawn in self.state()["spawns"]))
         (self.root / "release-probe").touch()
         self.finish(first)
-        self.finish(second)
         state = self.state()
         resizes = [call["args"] for call in state["calls"] if call["args"][0] == "resize"]
-        self.assertEqual(resizes, [["resize", "--window-id", "1", "width", "+50"]] * 2)
+        self.assertEqual(resizes, [["resize", "--window-id", "1", "width", "+50"]])
         self.assertEqual(state["focused"], "1")
+        self.finish(self.start(RESIZE_LABEL="after"))
+        resizes = [call["args"] for call in self.state()["calls"] if call["args"][0] == "resize"]
+        self.assertEqual(resizes, [["resize", "--window-id", "1", "width", "+50"]] * 2)
 
     def test_lock_is_held_until_resize_finishes(self):
         first = self.start(RESIZE_LABEL="first", RESIZE_PAUSE_RESIZE="1")
         self.wait_for_command("resize")
         second = self.start(trace=True, RESIZE_LABEL="second")
-        self.wait_for_contender(second)
+        second_stdout, second_stderr = second.communicate(timeout=5)
+        self.assertEqual(second.returncode, 0, (second_stdout, second_stderr))
+        self.assertIn("zsystem flock", second_stderr)
+        self.assertNotIn("list-windows", second_stderr)
         self.assertFalse(any(call["label"] == "second" for call in self.state()["calls"]))
         (self.root / "release-resize").touch()
         self.finish(first)
-        self.finish(second)
+        resizes = [call["args"] for call in self.state()["calls"] if call["args"][0] == "resize"]
+        self.assertEqual(resizes, [["resize", "--window-id", "1", "width", "+50"]])
+        self.finish(self.start(RESIZE_LABEL="after"))
 
     def test_restore_failure_aborts_resize_and_releases_lock(self):
         self.finish(self.start(RESIZE_RESTORE_FAILURE="1"), expected=7)
@@ -429,7 +460,12 @@ class ResizeTests(unittest.TestCase):
         self.assertEqual(
             [call["args"] for call in boundary_state["calls"]],
             [
-                ["list-windows", "--focused", "--format", "%{window-id}"],
+                [
+                    "list-windows",
+                    "--focused",
+                    "--format",
+                    "%{window-id} %{window-layout} %{window-is-fullscreen}",
+                ],
                 [
                     "focus",
                     "--boundaries",

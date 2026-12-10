@@ -71,17 +71,41 @@ local volume_slider = sbar.add("slider", popup_width, {
 local current_volume
 local target_volume
 local in_flight_volume
+local pending_echo_volume
+local in_flight_started_at = 0
+local in_flight_id = 0
+local volume_revision = 0
 
 local function round_volume(value)
   return math.floor(value + 0.5)
 end
 
+local function expire_stale_volume_flight()
+  if in_flight_volume ~= nil and os.time() - in_flight_started_at >= 65 then
+    in_flight_volume = nil
+    pending_echo_volume = nil
+    target_volume = nil
+    in_flight_id = in_flight_id + 1
+  end
+end
+
 volume_percent:subscribe("volume_change", function(env)
   local volume = tonumber(env.INFO)
   if not volume then return end
-  current_volume = volume
-  if in_flight_volume == nil and target_volume ~= nil and round_volume(target_volume) ~= volume then
-    target_volume = nil
+  expire_stale_volume_flight()
+  if in_flight_volume ~= nil and volume == pending_echo_volume then
+    pending_echo_volume = nil
+  else
+    pending_echo_volume = nil
+    volume_revision = volume_revision + 1
+    current_volume = volume
+    if in_flight_volume ~= nil then
+      if volume ~= in_flight_volume then
+        target_volume = nil
+      end
+    elseif target_volume ~= nil and round_volume(target_volume) ~= volume then
+      target_volume = nil
+    end
   end
   local icon = icons.volume._0
   if volume > 60 then
@@ -107,7 +131,7 @@ local popup_open = false
 
 local function remove_device_items()
   if device_count == 0 then return end
-  sbar.remove('/volume.device\\.*/')
+  sbar.remove('/^volume\\.device\\..*/')
   device_count = 0
 end
 
@@ -161,7 +185,7 @@ local function volume_toggle_details(env)
         width = popup_width,
         align = "center",
         label = { string = device, color = color },
-        click_script = "SwitchAudioSource -s " .. shell.quote(device) .. " && sketchybar --set /volume.device\\.*/ label.color=" .. colors.grey .. " --set $NAME label.color=" .. colors.white,
+        click_script = "SwitchAudioSource -s " .. shell.quote(device) .. " && sketchybar --set '/^volume\\.device\\..*/' label.color=" .. colors.grey .. ' --set "$NAME" label.color=' .. colors.white,
       })
       device_count = device_count + 1
     end
@@ -185,15 +209,29 @@ end
 -- the forced update at startup) tracks the current level; scrolling
 -- accumulates an absolute target and one command at a time applies the latest.
 local function apply_target_volume()
+  expire_stale_volume_flight()
   if in_flight_volume ~= nil or target_volume == nil then return end
   local volume = round_volume(target_volume)
   if volume == current_volume then return end
   in_flight_volume = volume
+  in_flight_started_at = os.time()
+  in_flight_id = in_flight_id + 1
+  local run_id = in_flight_id
+  local revision = volume_revision
   sbar.exec(
     string.format("/opt/homebrew/bin/aerospace volume set %d --no-gui", volume),
-    function()
-      current_volume = volume
+    function(_, exit_code)
+      if run_id ~= in_flight_id then return end
       in_flight_volume = nil
+      if exit_code ~= 0 then
+        pending_echo_volume = nil
+        target_volume = nil
+        return
+      end
+      if revision == volume_revision then
+        current_volume = volume
+        pending_echo_volume = volume
+      end
       apply_target_volume()
     end
   )
@@ -204,6 +242,7 @@ local function volume_scroll(env)
   if not delta or current_volume == nil then return end
   if not (env.INFO.modifier == "ctrl") then delta = delta * 10.0 end
 
+  expire_stale_volume_flight()
   local base = target_volume ~= nil and target_volume or current_volume
   target_volume = math.max(0, math.min(100, base + delta))
   apply_target_volume()

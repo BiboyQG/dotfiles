@@ -331,6 +331,12 @@ local function valid_scalar(codepoint)
     and (codepoint < 0xD800 or codepoint > 0xDFFF)
 end
 
+local fallback_aliases = {
+  ["Keynote Creator Studio"] = ":keynote:",
+  ["NeteaseMusic"] = ":netease_music:",
+  ["OBS Studio"] = ":obsstudio:",
+}
+
 local function build_lookup(payload)
   if type(payload) ~= "table" or payload.version ~= 1 or type(payload.icons) ~= "table" then
     return nil, "unsupported APPM schema"
@@ -340,9 +346,9 @@ local function build_lookup(payload)
   end
 
   local icons = {}
+  local by_ligature = {}
   local prefixes = {}
   local seen_prefixes = {}
-  local default_glyph
 
   for _, entry in ipairs(payload.icons) do
     if type(entry) ~= "table" then
@@ -355,8 +361,8 @@ local function build_lookup(payload)
       return nil, "invalid icon entry in APPM payload"
     end
     local glyph = utf8.char(codepoint)
-    if not default_glyph and ligature == ":default:" then
-      default_glyph = glyph
+    if by_ligature[ligature] == nil then
+      by_ligature[ligature] = glyph
     end
     if app_names ~= nil and app_names ~= json_null then
       if type(app_names) ~= "table" or (next(app_names) ~= nil and app_names[1] == nil) then
@@ -384,7 +390,7 @@ local function build_lookup(payload)
   end
 
   if icons.Default == nil then
-    icons.Default = default_glyph or ":default:"
+    icons.Default = by_ligature[":default:"] or ":default:"
   end
 
   if #prefixes > 0 then
@@ -403,6 +409,12 @@ local function build_lookup(payload)
         return nil
       end,
     })
+  end
+
+  for alias, target in pairs(fallback_aliases) do
+    if icons[alias] == nil and by_ligature[target] ~= nil then
+      icons[alias] = by_ligature[target]
+    end
   end
 
   return icons

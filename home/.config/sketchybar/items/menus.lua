@@ -11,6 +11,7 @@ local max_items = 15
 local menu_items = {}
 for i = 1, max_items, 1 do
   local menu = sbar.add("item", "menu." .. i, {
+    display = "active",
     padding_left = settings.paddings,
     padding_right = settings.paddings,
     drawing = false,
@@ -45,8 +46,10 @@ local function update_menus()
   if not menus_visible then return end
   menu_revision = menu_revision + 1
   local revision = menu_revision
-  sbar.exec("$HOME/.local/libexec/sketchybar/menus -l", function(menus)
-    if not menus_visible or revision ~= menu_revision or type(menus) ~= "string" then return end
+  sbar.exec("$HOME/.local/libexec/sketchybar/menus -l", function(menus, exit_code)
+    if not menus_visible or revision ~= menu_revision or exit_code ~= 0 or type(menus) ~= "string" then
+      return
+    end
     local count = 0
     local labels = {}
     for menu in string.gmatch(menus, "[^\r\n]+") do

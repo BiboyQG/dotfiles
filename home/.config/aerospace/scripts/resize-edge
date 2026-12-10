@@ -17,13 +17,14 @@ case "$direction" in
     ;;
 esac
 
-# Keep the focus probe and resize together when a held hotkey starts more than
-# one process. The kernel releases this lock on exit, including SIGKILL; keep
-# the file in place so contenders always lock the same inode.
+# Drop overlapping ticks while a probe-and-resize step is in flight so a fast
+# key repeat neither queues post-release overshoot nor reads temporary probe
+# focus. The kernel releases this lock on exit, including SIGKILL; keep the
+# file in place so contenders always lock the same inode.
 zmodload zsh/system
 lock_file="${TMPDIR:-/tmp}/dotfiles-aerospace-resize-${UID}.lock"
 : >> "$lock_file"
-zsystem flock -f lock_fd "$lock_file"
+zsystem flock -t 0 -f lock_fd "$lock_file" 2>/dev/null || exit 0
 
 restore_focus=false
 cleanup() {
@@ -36,8 +37,12 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-window_id="$("$AEROSPACE" list-windows --focused --format '%{window-id}' 2>/dev/null || true)"
-[[ "$window_id" == <-> ]] || exit 0
+focused_info="$("$AEROSPACE" list-windows --focused --format '%{window-id} %{window-layout} %{window-is-fullscreen}' 2>/dev/null || true)"
+focused_fields=(${=focused_info})
+window_id="${focused_fields[1]:-}"
+window_layout="${focused_fields[2]:-}"
+window_fullscreen="${focused_fields[3]:-}"
+[[ "$window_id" == <-> && "$window_layout" != floating && "$window_fullscreen" != true ]] || exit 0
 
 # Batch probe, boundary shrink, or focus restore and growth in one eval session
 # so AeroSpace does not commit intermediate neighbor focus to macOS, LockIME, or

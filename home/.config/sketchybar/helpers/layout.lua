@@ -4,10 +4,8 @@ local settings = require("settings")
 local M = {}
 
 -- Spacer between the right-side item groups; brackets need one on each side.
-function M.group_padding(name)
-  local properties = { position = "right", width = settings.group_paddings }
-  if name then return sbar.add("item", name, properties) end
-  return sbar.add("item", properties)
+function M.group_padding()
+  return sbar.add("item", { position = "right", width = settings.group_paddings })
 end
 
 -- Second border around a single item, drawn by a transparent bracket.
