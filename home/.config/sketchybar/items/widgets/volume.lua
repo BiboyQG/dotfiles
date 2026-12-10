@@ -8,6 +8,7 @@ local popup_width = 250
 
 local volume_percent = sbar.add("item", "widgets.volume1", {
   position = "right",
+  updates = true,
   icon = { drawing = false },
   label = {
     string = "??%",
@@ -68,10 +69,20 @@ local volume_slider = sbar.add("slider", popup_width, {
 })
 
 local current_volume
+local target_volume
+local in_flight_volume
+
+local function round_volume(value)
+  return math.floor(value + 0.5)
+end
 
 volume_percent:subscribe("volume_change", function(env)
   local volume = tonumber(env.INFO)
+  if not volume then return end
   current_volume = volume
+  if in_flight_volume == nil and target_volume ~= nil and round_volume(target_volume) ~= volume then
+    target_volume = nil
+  end
   local icon = icons.volume._0
   if volume > 60 then
     icon = icons.volume._100
@@ -173,14 +184,11 @@ end
 -- concurrent read-modify-writes would lose steps. volume_change (sent with
 -- the forced update at startup) tracks the current level; scrolling
 -- accumulates an absolute target and one command at a time applies the latest.
-local target_volume
-local in_flight_volume
-
 local function apply_target_volume()
-  if in_flight_volume or target_volume == nil then return end
-  local volume = math.floor(target_volume + 0.5)
-  in_flight_volume = target_volume
-  target_volume = nil
+  if in_flight_volume ~= nil or target_volume == nil then return end
+  local volume = round_volume(target_volume)
+  if volume == current_volume then return end
+  in_flight_volume = volume
   sbar.exec(
     string.format("/opt/homebrew/bin/aerospace volume set %d --no-gui", volume),
     function()
@@ -192,11 +200,11 @@ local function apply_target_volume()
 end
 
 local function volume_scroll(env)
-  local delta = tonumber(env.INFO.delta)
-  if not delta or not current_volume then return end
+  local delta = tonumber(env.INFO and env.INFO.delta)
+  if not delta or current_volume == nil then return end
   if not (env.INFO.modifier == "ctrl") then delta = delta * 10.0 end
 
-  local base = target_volume or in_flight_volume or current_volume
+  local base = target_volume ~= nil and target_volume or current_volume
   target_volume = math.max(0, math.min(100, base + delta))
   apply_target_volume()
 end

@@ -1,4 +1,4 @@
-#include <Carbon/Carbon.h>
+#include <ApplicationServices/ApplicationServices.h>
 
 #include <errno.h>
 #include <limits.h>
@@ -93,9 +93,16 @@ static bool ax_select_menu_option(AXUIElementRef app, int id) {
   CFIndex count = CFArrayGetCount(children);
   bool found = id >= 0 && (CFIndex)id < count;
   if (found) {
+    AXUIElementRef target =
+        (AXUIElementRef)CFArrayGetValueAtIndex(children, (CFIndex)id);
+    if (!target) {
+      CFRelease(children);
+      return false;
+    }
     AXUIElementRef open_item = NULL;
     for (CFIndex i = 0; i < count; ++i) {
       AXUIElementRef item = (AXUIElementRef)CFArrayGetValueAtIndex(children, i);
+      if (!item) continue;
       CFTypeRef selected = NULL;
       AXError error = AXUIElementCopyAttributeValue(item,
                                                     kAXSelectedAttribute,
@@ -107,12 +114,15 @@ static bool ax_select_menu_option(AXUIElementRef app, int id) {
         break;
       }
     }
+    if (open_item != NULL && CFEqual(open_item, target)) {
+      AXUIElementPerformAction(open_item, kAXCancelAction);
+      CFRelease(children);
+      return true;
+    }
     if (open_item) {
       AXUIElementPerformAction(open_item, kAXCancelAction);
       usleep(150000);
     }
-    AXUIElementRef target =
-        (AXUIElementRef)CFArrayGetValueAtIndex(children, (CFIndex)id);
     AXUIElementPerformAction(target, kAXPressAction);
   }
   CFRelease(children);

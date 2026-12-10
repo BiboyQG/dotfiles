@@ -5,6 +5,7 @@ local layout = require("helpers.layout")
 layout.group_padding()
 
 local cal = sbar.add("item", {
+  updates = true,
   icon = {
     padding_left = 8,
     font = {

@@ -1,10 +1,11 @@
 local icons = require("icons")
 local colors = require("colors")
 local settings = require("settings")
-local layout = require("helpers.layout")
 
 local battery = sbar.add("item", "widgets.battery", {
   position = "right",
+  drawing = false,
+  updates = true,
   icon = {
     font = {
       style = "Regular",
@@ -12,7 +13,7 @@ local battery = sbar.add("item", "widgets.battery", {
     }
   },
   label = { font = { family = settings.font.numbers } },
-  update_freq = 180,
+  update_freq = 0,
   popup = { align = "center" }
 })
 
@@ -31,13 +32,18 @@ local remaining_time = sbar.add("item", {
 })
 
 local battery_bracket = sbar.add("bracket", "widgets.battery.bracket", { battery.name }, {
+  drawing = false,
   background = { color = colors.bg1 }
 })
 
-local battery_padding = layout.group_padding("widgets.battery.padding")
+local battery_padding = sbar.add("item", "widgets.battery.padding", {
+  position = "right",
+  drawing = false,
+  width = settings.group_paddings,
+})
 
 local popup_open = false
-local rendered = {}
+local rendered = { visible = false }
 
 -- pmset prints "NN%; <state>; ..." where the state is charging, discharging,
 -- charged, finishing charge or AC attached. "AC Power" in the header only
@@ -83,9 +89,9 @@ battery:subscribe({"forced", "routine", "power_source_change", "system_woke"}, f
       sbar.begin_config()
       if popup_open then
         popup_open = false
-        battery:set({ drawing = false, popup = { drawing = false } })
+        battery:set({ drawing = false, update_freq = 0, popup = { drawing = false } })
       else
-        battery:set({ drawing = false })
+        battery:set({ drawing = false, update_freq = 0 })
       end
       battery_bracket:set({ drawing = false })
       battery_padding:set({ drawing = false })
@@ -133,7 +139,10 @@ battery:subscribe({"forced", "routine", "power_source_change", "system_woke"}, f
         },
         label = { string = label },
       }
-      if visible_changed then update.drawing = true end
+      if visible_changed then
+        update.drawing = true
+        update.update_freq = 180
+      end
       battery:set(update)
       if visible_changed then
         battery_bracket:set({ drawing = true })

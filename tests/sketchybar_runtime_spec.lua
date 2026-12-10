@@ -54,7 +54,7 @@ local function fake_sbar()
       for _, event in ipairs(events) do
         self.callbacks[event] = callback
         state.subscriptions[event] = state.subscriptions[event] or {}
-        table.insert(state.subscriptions[event], { callback = callback })
+        table.insert(state.subscriptions[event], { object = self, callback = callback })
       end
     end
 
@@ -154,8 +154,23 @@ local function fake_sbar()
     end
   end
 
+  function state.emit_while_hidden(event, env)
+    for _, subscription in ipairs(state.subscriptions[event] or {}) do
+      if subscription.object.properties.updates == true then
+        subscription.callback(env or {})
+      end
+    end
+  end
+
   function state.emit_object(name, event, env)
     state.objects[name].callbacks[event](env or {})
+  end
+
+  function state.emit_object_while_hidden(name, event, env)
+    local object = state.objects[name]
+    if object.properties.updates == true then
+      object.callbacks[event](env or {})
+    end
   end
 
   _G.sbar = sbar
@@ -212,13 +227,16 @@ local function find_object(state, predicate)
   return nil
 end
 
-local function complete_full(state, workspaces, windows, workspace_exit, windows_exit)
-  local workspace_call = state.execs[#state.execs - 1]
-  local window_call = state.execs[#state.execs]
-  expect(workspace_call.command:find("list%-workspaces") ~= nil, "expected workspace query")
-  expect(window_call.command:find("list%-windows") ~= nil, "expected window query")
-  workspace_call.callback(workspaces, workspace_exit or 0)
-  window_call.callback(windows, windows_exit or 0)
+local function complete_full(state, workspaces, windows, exit_code)
+  local full_call = state.execs[#state.execs]
+  expect(full_call.command:find("aerospace eval", 1, true) ~= nil, "expected combined aerospace eval query")
+  expect(full_call.command:find("list%-workspaces") ~= nil, "expected workspace query in eval")
+  expect(full_call.command:find("list%-windows") ~= nil, "expected window query in eval")
+  local payload
+  if workspaces ~= nil or windows ~= nil then
+    payload = { workspaces = workspaces, windows = windows }
+  end
+  full_call.callback(payload, exit_code or 0)
 end
 
 local function complete_windows(state, windows, windows_exit)
@@ -235,9 +253,15 @@ local function test_spaces()
 
   expect(#state.execs == 0, "spaces queried during module load")
   expect(state.objects["space.7"].properties.drawing == false, "workspace 7 bootstrap is unsafe")
+  local spaces_indicator = find_object(state, function(object)
+    return type(object.properties.label) == "table" and object.properties.label.string == "Spaces"
+  end)
+  expect(spaces_indicator ~= nil, "spaces_indicator item is missing")
+  expect(spaces_indicator.properties.updates == true, "spaces_indicator must stay active while hidden or fullscreen")
 
   state.emit("forced")
-  expect(#state.execs == 2, "forced did not start two parallel queries")
+  expect(#state.execs == 1, "forced did not batch topology and windows into one eval query")
+  expect(state.execs[1].command:find("aerospace eval", 1, true) ~= nil, "full query did not use aerospace eval")
   expect(state.execs[1].command:find("%-%-json") ~= nil, "workspace query is not JSON")
   expect(
     state.execs[1].command:find("monitor%-appkit%-nsscreen%-screens%-id") ~= nil,
@@ -326,18 +350,32 @@ local function test_spaces()
   state.emit("swap_menus_and_spaces")
   expect(state.objects["space.7"].properties.drawing == true, "menu roundtrip lost availability")
 
+  -- Toggling swap_menus_and_spaces while the bar is hidden or in native
+  -- fullscreen must keep spaces_indicator and menu_events in lockstep.
+  state.emit_while_hidden("swap_menus_and_spaces")
+  expect(state.objects["space.1"].properties.drawing == false, "hidden swap did not hide spaces")
+  expect(state.objects["front_app"].properties.drawing == false, "hidden swap did not hide front_app")
+  expect(spaces_indicator.properties.icon == "OFF", "hidden swap did not flip indicator icon")
+  state.execs[#state.execs].callback("File\nEdit", 0)
+  expect(state.objects["menu.1"].properties.drawing == true, "hidden swap did not populate menus")
+  state.emit_while_hidden("swap_menus_and_spaces")
+  expect(state.objects["space.1"].properties.drawing == true, "hidden swap back did not restore spaces")
+  expect(state.objects["menu.1"].properties.drawing == false, "hidden swap back left menus visible")
+  expect(state.objects["front_app"].properties.drawing == true, "hidden swap back did not restore front_app")
+  expect(spaces_indicator.properties.icon == "ON", "hidden swap back did not restore indicator icon")
+
   state.emit("space_windows_change")
   local in_flight_count = #state.execs
   state.emit("system_woke")
   state.emit("aerospace_windows_change")
   expect(#state.execs == in_flight_count, "full refreshes did not coalesce")
   complete_windows(state, {})
-  expect(#state.execs == in_flight_count + 2, "coalesced rerun count is incorrect")
+  expect(#state.execs == in_flight_count + 1, "coalesced rerun count is incorrect")
   complete_full(state, workspace_rows(true, "4"), {})
 
   local last_good_display = state.objects["space.1"].properties.display
   state.emit("forced")
-  complete_full(state, workspace_rows(false, "4"), {}, 0, 1)
+  complete_full(state, workspace_rows(false, "4"), {}, 1)
   expect(state.objects["space.1"].properties.display == last_good_display, "failed full replaced last-good")
 
   state.emit("forced")
@@ -347,6 +385,12 @@ local function test_spaces()
   expect(state.objects["space.4"].properties.icon.highlight == false, "stale full focus won")
 
   local trigger_count = #state.triggers
+  local before_focused_click = #state.execs
+  state.emit_object("space.5", "mouse.clicked", { BUTTON = "left" })
+  state.emit_object("space.5", "mouse.clicked", { BUTTON = "right" })
+  expect(#state.execs == before_focused_click, "clicking the already-focused workspace spawned aerospace")
+  expect(#state.triggers == trigger_count, "clicking the already-focused workspace emitted a trigger")
+
   local before_left_click = #state.execs
   state.emit_object("space.4", "mouse.clicked", { BUTTON = "left" })
   expect(#state.triggers == trigger_count, "left click emitted a duplicate trigger")
@@ -502,37 +546,37 @@ local function test_focus_refresh()
   for index = 1, 20 do
     state.emit("aerospace_windows_change")
     if index == 1 then
-      expect(#state.execs == 3, "idle focus event did not query immediately on the leading edge")
+      expect(#state.execs == 2, "idle focus event did not query immediately on the leading edge")
       expect(#state.delays == 1 and state.delay_seconds[1] == 0.1, "leading focus event did not arm 0.1s cooldown")
     end
   end
-  expect(#state.execs == 3, "focus burst ran more than one leading query")
+  expect(#state.execs == 2, "focus burst ran more than one leading query")
   expect(#state.delays == 1, "focus burst created duplicate cooldown timers")
   complete_windows(state, windows)
-  expect(#state.execs == 3, "completing leading query triggered an early trailing query during cooldown")
+  expect(#state.execs == 2, "completing leading query triggered an early trailing query during cooldown")
   expect(state.set_calls == initial_sets and state.begin_configs == initial_begins, "unchanged leading refresh sent IPC")
 
   state.delays[1]()
-  expect(#state.execs == 4, "cooldown expiry did not run the coalesced trailing windows-only query")
+  expect(#state.execs == 3, "cooldown expiry did not run the coalesced trailing windows-only query")
   expect(#state.delays == 2 and state.delay_seconds[2] == 0.1, "trailing refresh did not re-arm 0.1s cooldown")
   complete_windows(state, windows)
   expect(state.set_calls == initial_sets and state.begin_configs == initial_begins, "unchanged trailing refresh sent IPC")
 
   state.delays[2]()
-  expect(#state.execs == 4 and #state.delays == 2, "idle re-armed cooldown started an extra query")
+  expect(#state.execs == 3 and #state.delays == 2, "idle re-armed cooldown started an extra query")
 
   -- IMMEDIATE=1 bypasses an active cooldown, cancels a pending trailing focus
   -- refresh, and invalidates the superseded cooldown timer.
   state.emit("aerospace_windows_change")
-  expect(#state.execs == 5, "post-cooldown focus event did not run on the leading edge")
+  expect(#state.execs == 4, "post-cooldown focus event did not run on the leading edge")
   complete_windows(state, windows)
   local stale_cooldown = state.delays[#state.delays]
   state.emit("aerospace_windows_change")
-  expect(#state.execs == 5, "second focus event did not wait for cooldown")
+  expect(#state.execs == 4, "second focus event did not wait for cooldown")
 
   state.emit("aerospace_workspace_change", { FOCUSED = "2", PREV = "1" })
   state.emit("aerospace_windows_change", { IMMEDIATE = "1" })
-  expect(#state.execs == 6, "IMMEDIATE=1 did not bypass active cooldown")
+  expect(#state.execs == 5, "IMMEDIATE=1 did not bypass active cooldown")
   local immediate_cooldown = state.delays[#state.delays]
   expect(state.delay_seconds[#state.delay_seconds] == 0.1, "IMMEDIATE=1 did not arm a fresh 0.1s cooldown")
   complete_windows(state, { { workspace = "2", ["app-name"] = "kitty" } })
@@ -541,9 +585,9 @@ local function test_focus_refresh()
   expect(state.objects["space.2"].properties.icon.highlight == true, "cached topology overwrote current focus")
 
   stale_cooldown()
-  expect(#state.execs == 6, "superseded cooldown timer fired a cancelled trailing refresh")
+  expect(#state.execs == 5, "superseded cooldown timer fired a cancelled trailing refresh")
   immediate_cooldown()
-  expect(#state.execs == 6, "IMMEDIATE=1 did not clear the pending trailing refresh")
+  expect(#state.execs == 5, "IMMEDIATE=1 did not clear the pending trailing refresh")
 
   -- Verify a stale cooldown timer cannot prematurely unlock an active cooldown
   -- started by IMMEDIATE=1.
@@ -570,13 +614,13 @@ local function test_focus_refresh()
   state.emit("aerospace_windows_change")
   local before_full_execs = #state.execs
   state.emit("aerospace_windows_change", { FULL = "1" })
-  expect(#state.execs == before_full_execs + 2, "FULL=1 did not start a full topology + windows refresh")
+  expect(#state.execs == before_full_execs + 1, "FULL=1 did not start a full topology + windows refresh")
   local full_cooldown = state.delays[#state.delays]
   complete_full(state, workspace_rows(false, "2"), { { workspace = "2", ["app-name"] = "kitty" } })
   expect(state.objects["space.1"].properties.display == 2, "FULL=1 did not refresh monitor topology")
   before_full_timer()
   full_cooldown()
-  expect(#state.execs == before_full_execs + 2, "FULL=1 did not cancel the pending trailing refresh")
+  expect(#state.execs == before_full_execs + 1, "FULL=1 did not cancel the pending trailing refresh")
 
   -- Right-click move in an active cooldown triggers an immediate windows_only
   -- refresh on exit_code == 0 (and not on failure), cancels pending trailing
@@ -648,12 +692,12 @@ local function test_space_batching_and_minimal_sets()
   -- full topology + windows query (including on its 0.1s retry) and switches
   -- to windows_only once topology succeeds.
   state.emit("space_windows_change")
-  expect(#state.execs == 2, "uncached space_windows_change did not fall back to a full query")
+  expect(#state.execs == 1, "uncached space_windows_change did not fall back to a full query")
   expect(#state.delays == 1 and state.delay_seconds[1] == 0.1, "space_windows_change did not use a 0.1s retry")
-  complete_full(state, nil, nil, 1, 1)
+  complete_full(state, nil, nil, 1)
   expect(#state.delays == 2 and state.delay_seconds[2] == 1, "failed uncached query did not schedule startup retry")
   state.delays[1]()
-  expect(#state.execs == 4, "uncached 0.1s retry did not run a full query")
+  expect(#state.execs == 2, "uncached 0.1s retry did not run a full query")
   complete_full(state, workspace_rows(true, "1"), { { workspace = "1", ["app-name"] = "Safari" } })
   expect(state.begin_configs == 1 and state.end_configs == 1, "initial render was not batched into one transaction")
 
@@ -737,53 +781,62 @@ local function test_spaces_startup_retry()
   dofile(sketchybar_root .. "/items/spaces.lua")
 
   state.emit("forced")
-  complete_full(state, nil, nil, 1, 1)
+  complete_full(state, nil, nil, 1)
   expect(#state.delays == 1 and state.delay_seconds[1] == 1, "failed startup query did not schedule a retry")
   state.emit("forced")
-  complete_full(state, nil, nil, 1, 1)
+  complete_full(state, nil, nil, 1)
   expect(#state.delays == 1, "overlapping failures scheduled duplicate retries")
   state.delays[1]()
-  expect(#state.execs == 6, "startup retry did not query AeroSpace")
-  complete_full(state, "non-json-workspaces", "non-json-windows", 0, 0)
+  expect(#state.execs == 3, "startup retry did not query AeroSpace")
+  state.execs[#state.execs].callback("non-json-payload", 0)
   expect(#state.delays == 2, "non-table startup output did not schedule a retry")
   state.delays[2]()
-  complete_full(state, {}, {})
-  expect(#state.delays == 3, "unparseable startup output did not schedule a retry")
+  state.execs[#state.execs].callback({}, 0)
+  expect(#state.delays == 3, "missing workspaces/windows fields at startup did not schedule a retry")
   state.delays[3]()
+  complete_full(state, {}, {})
+  expect(#state.delays == 4, "unparseable startup output did not schedule a retry")
+  state.delays[4]()
   complete_full(state, workspace_rows(true, "3"), { { workspace = "2", ["app-name"] = "Arc" } })
   expect(state.objects["space.3"].properties.icon.highlight == true, "startup retry did not apply the topology")
   expect(state.objects["space.2"].properties.label.string == "A", "startup retry did not apply the windows")
 
   state.emit("forced")
-  complete_full(state, nil, nil, 1, 1)
-  expect(#state.delays == 3, "failure after the first success scheduled a retry")
+  complete_full(state, nil, nil, 1)
+  expect(#state.delays == 4, "failure after the first success scheduled a retry")
   state.emit("forced")
-  complete_full(state, "non-json-workspaces", { { workspace = "2", ["app-name"] = "kitty" } }, 0, 0)
+  state.execs[#state.execs].callback("non-json-payload", 0)
+  expect(state.objects["space.2"].properties.label.string == "A", "non-table eval output overwrote last-good state")
+  state.emit("forced")
+  complete_full(state, "non-json-workspaces", { { workspace = "2", ["app-name"] = "kitty" } }, 0)
   expect(state.objects["space.2"].properties.label.string == "A", "non-table workspace output overwrote last-good state")
   state.emit("forced")
-  complete_full(state, workspace_rows(false, "3"), "non-json-windows", 0, 0)
+  complete_full(state, workspace_rows(false, "3"), nil, 0)
+  expect(state.objects["space.1"].properties.display == 1, "missing windows field applied partial topology")
+  state.emit("forced")
+  complete_full(state, workspace_rows(false, "3"), "non-json-windows", 0)
   expect(state.objects["space.1"].properties.display == 1, "non-table window output applied partial topology")
-  expect(#state.delays == 3, "non-table output after startup scheduled a retry")
+  expect(#state.delays == 4, "non-table output after startup scheduled a retry")
 
   local before_focus_execs = #state.execs
   state.emit("aerospace_windows_change")
   expect(#state.execs == before_focus_execs + 1, "window event after startup did not query immediately")
-  expect(#state.delays == 4 and state.delay_seconds[4] == 0.1, "window event after startup did not arm 0.1s cooldown")
+  expect(#state.delays == 5 and state.delay_seconds[5] == 0.1, "window event after startup did not arm 0.1s cooldown")
   complete_windows(state, "non-json-windows", 0)
   expect(state.objects["space.2"].properties.label.string == "A", "non-table cached windows output overwrote last-good icons")
-  expect(#state.delays == 4, "failed cached refresh scheduled a startup retry")
-  state.delays[4]()
-  expect(#state.execs == before_focus_execs + 1 and #state.delays == 4, "idle cooldown scheduled an extra query")
+  expect(#state.delays == 5, "failed cached refresh scheduled a startup retry")
+  state.delays[5]()
+  expect(#state.execs == before_focus_execs + 1 and #state.delays == 5, "idle cooldown scheduled an extra query")
 
   _, state = fake_sbar()
   dofile(sketchybar_root .. "/items/spaces.lua")
   state.emit("forced")
   for attempt = 1, 30 do
-    complete_full(state, nil, nil, 1, 1)
+    complete_full(state, nil, nil, 1)
     expect(#state.delays == attempt, "startup retry " .. attempt .. " was not scheduled")
     state.delays[attempt]()
   end
-  complete_full(state, nil, nil, 1, 1)
+  complete_full(state, nil, nil, 1)
   expect(#state.delays == 30, "startup retries did not stop at the cap")
 end
 
@@ -795,6 +848,14 @@ local function test_battery()
   local padding = state.objects["widgets.battery.padding"]
   expect(battery and bracket and padding, "battery objects are missing")
   expect(#state.execs == 0, "battery queried during module load")
+  expect(
+    battery.properties.drawing == false
+      and bracket.properties.drawing == false
+      and padding.properties.drawing == false,
+    "battery group must start hidden so desktop Macs never flash an empty pill"
+  )
+  expect(battery.properties.updates == true, "battery must keep updates enabled while hidden for UPS hotplug")
+  expect(battery.properties.update_freq == 0, "battery must start with update_freq = 0 until a battery is detected")
 
   local function report(text)
     state.execs[#state.execs].callback(text)
@@ -804,14 +865,23 @@ local function test_battery()
   state.emit_object("widgets.battery", "mouse.exited.global", {})
   expect(state.set_calls == sets_before_initial_exit, "mouse.exited.global sent IPC when battery popup was closed")
 
+  -- Desktop startup without a battery sends zero set() calls and keeps polling off.
   state.emit("forced")
   expect(#state.execs == 1, "forced did not query the battery")
   expect(state.execs[1].command == "pmset -g batt", "battery query command is wrong")
+  report("Now drawing from 'AC Power'\n")
+  expect(state.set_calls == 0 and state.begin_configs == 0, "desktop startup without a battery sent redundant set()")
+  expect(battery.properties.drawing == false and battery.properties.update_freq == 0, "desktop battery enabled drawing or polling")
+
+  -- UPS hotplug while hidden/fullscreen still fires power_source_change and enables routine polling.
+  state.emit_while_hidden("power_source_change")
+  expect(#state.execs == 2, "hidden battery ignored power_source_change")
   report("Now drawing from 'Battery Power'\n -InternalBattery-0 (id=123)\t15%; discharging; 1:05 remaining present: true\n")
   expect(battery.properties.icon.string == "B0", "low charge icon is wrong")
   expect(battery.properties.icon.color == "red", "low charge color is wrong")
   expect(battery.properties.label.string == "15%", "charge label is wrong")
   expect(battery.properties.drawing == true, "battery is hidden with a battery present")
+  expect(battery.properties.update_freq == 180, "battery present did not enable 180s update_freq")
   expect(bracket.properties.drawing == true and padding.properties.drawing == true, "battery group is hidden")
   expect(state.begin_configs == 1 and state.end_configs == 1, "initial battery update was not batched")
 
@@ -873,12 +943,20 @@ local function test_battery()
   state.emit("power_source_change")
   report("Now drawing from 'AC Power'\n")
   expect(battery.properties.drawing == false, "battery stays visible without a battery")
+  expect(battery.properties.update_freq == 0, "disconnecting battery did not disable update_freq")
   expect(bracket.properties.drawing == false and padding.properties.drawing == false, "battery group stays visible without a battery")
   local sets_without_battery = state.set_calls
   local begins_without_battery = state.begin_configs
   state.emit("routine")
   report("Now drawing from 'AC Power'\n")
   expect(state.set_calls == sets_without_battery and state.begin_configs == begins_without_battery, "desktop routine tick without battery sent IPC")
+
+  -- Reconnecting a UPS while hidden/fullscreen restores drawing and 180s polling.
+  state.emit_while_hidden("power_source_change")
+  report("Now drawing from 'AC Power'\n -UPS (id=456)\t90%; charging; 0:20 remaining present: true\n")
+  expect(battery.properties.drawing == true and battery.properties.update_freq == 180, "UPS hotplug did not restore battery drawing and polling")
+  expect(bracket.properties.drawing == true and padding.properties.drawing == true, "UPS hotplug did not restore battery group")
+  expect(battery.properties.icon.string == "CHARGING" and battery.properties.label.string == "90%", "UPS hotplug did not render status")
   expect(state.begin_configs == state.end_configs and state.config_depth == 0, "unbalanced battery config transactions")
 end
 
@@ -889,10 +967,20 @@ local function test_volume()
   local icon = state.objects["widgets.volume2"]
   local slider = find_object(state, function(object) return type(object.properties.slider) == "table" end)
   expect(percent and icon and slider, "volume objects are missing")
+  expect(percent.properties.updates == true, "widgets.volume1 must keep updates enabled in fullscreen")
   expect(
     slider.properties.click_script == "/opt/homebrew/bin/aerospace volume set $PERCENTAGE --no-gui",
     "volume slider click_script is wrong"
   )
+
+  -- Nil or malformed volume_change INFO must be ignored cleanly without IPC.
+  state.emit_object("widgets.volume1", "volume_change", {})
+  state.emit_object("widgets.volume1", "volume_change", { INFO = "" })
+  state.emit_object("widgets.volume1", "volume_change", { INFO = "invalid" })
+  expect(percent.properties.label.string == "??%", "nil volume_change mutated initial label")
+  expect(state.set_calls == 0 and state.begin_configs == 0, "nil volume_change sent IPC")
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "1" } })
+  expect(#state.execs == 0, "scroll before valid volume_change spawned aerospace")
 
   local cases = {
     { volume = "0", label = "00%", icon = "V0" },
@@ -908,6 +996,12 @@ local function test_volume()
     expect(slider.properties.slider.percentage == tonumber(case.volume), "volume slider for " .. case.volume .. " is wrong")
     expect(state.begin_configs == index and state.end_configs == index, "volume_change was not batched")
   end
+
+  local sets_before_bad_info = state.set_calls
+  state.emit_object("widgets.volume1", "volume_change", {})
+  expect(percent.properties.label == "75%" and state.set_calls == sets_before_bad_info, "nil INFO overwrote valid volume")
+  state.emit_object_while_hidden("widgets.volume1", "volume_change", { INFO = "65" })
+  expect(percent.properties.label == "65%", "fullscreen volume_change did not update label")
 
   state.emit_object("widgets.volume2", "mouse.clicked", { BUTTON = "right" })
   expect(state.execs[#state.execs].command:find("Sound", 1, true) ~= nil, "right click did not open sound settings")
@@ -1024,7 +1118,33 @@ local function test_volume()
   state.execs[#state.execs].callback("", 0)
   expect(#state.execs == before_scroll + 2, "idle scroll chain ran another command")
 
-  -- Smooth trackpad fractional deltas accumulate and round to integers.
+  -- Smooth trackpad fractional deltas accumulate across sub-0.5% ticks without
+  -- spawning redundant aerospace calls until the rounded integer changes.
+  state.emit_object("widgets.volume1", "volume_change", { INFO = "50" })
+  local before_sub_half = #state.execs
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "0.02" } })
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "0.02" } })
+  expect(#state.execs == before_sub_half, "sub-0.5% scroll ticks spawned no-op aerospace volume set 50")
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "0.02" } })
+  expect(#state.execs == before_sub_half + 1, "accumulated fractional scroll did not cross 0.5% threshold")
+  local sub_half_step = state.execs[#state.execs]
+  expect(
+    sub_half_step.command == "/opt/homebrew/bin/aerospace volume set 51 --no-gui",
+    "accumulated sub-0.5% target is wrong: " .. sub_half_step.command
+  )
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "0.02" } })
+  sub_half_step.callback("", 0)
+  expect(#state.execs == before_sub_half + 1, "in-flight sub-0.5% remainder spawned duplicate set 51")
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "0.05" } })
+  expect(#state.execs == before_sub_half + 1, "post-flight sub-0.5% remainder was lost or spawned duplicate set 51")
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "0.03" } })
+  expect(#state.execs == before_sub_half + 2, "preserved fractional remainder did not accumulate to 52")
+  expect(
+    state.execs[#state.execs].command == "/opt/homebrew/bin/aerospace volume set 52 --no-gui",
+    "preserved remainder target is wrong: " .. state.execs[#state.execs].command
+  )
+  state.execs[#state.execs].callback("", 0)
+
   state.emit_object("widgets.volume1", "volume_change", { INFO = "50" })
   state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "0.06" } })
   local smooth_step = state.execs[#state.execs]
@@ -1042,16 +1162,42 @@ local function test_volume()
   state.execs[#state.execs].callback("", 0)
 
   state.emit_object("widgets.volume1", "volume_change", { INFO = "95" })
+  local before_upper_clamp = #state.execs
   state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "3" } })
   expect(
     state.execs[#state.execs].command == "/opt/homebrew/bin/aerospace volume set 100 --no-gui",
     "scroll target is not clamped"
   )
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "3" } })
   state.execs[#state.execs].callback("", 0)
+  expect(#state.execs == before_upper_clamp + 1, "in-flight scroll clamped at 100% spawned duplicate set 100")
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "1" } })
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "0.04" } })
+  expect(#state.execs == before_upper_clamp + 1, "idle scroll clamped at 100% spawned no-op set 100")
   state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "-1", modifier = "ctrl" } })
   expect(
     state.execs[#state.execs].command == "/opt/homebrew/bin/aerospace volume set 99 --no-gui",
     "scroll after a clamp did not continue from the applied level"
+  )
+  state.execs[#state.execs].callback("", 0)
+
+  state.emit_object("widgets.volume1", "volume_change", { INFO = "5" })
+  local before_lower_clamp = #state.execs
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "-3" } })
+  expect(
+    state.execs[#state.execs].command == "/opt/homebrew/bin/aerospace volume set 0 --no-gui",
+    "lower scroll target is not clamped to 0"
+  )
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "-2" } })
+  state.execs[#state.execs].callback("", 0)
+  expect(#state.execs == before_lower_clamp + 1, "in-flight scroll clamped at 0% spawned duplicate set 0")
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "-1" } })
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "-0.04" } })
+  expect(#state.execs == before_lower_clamp + 1, "idle scroll clamped at 0% spawned no-op set 0")
+  state.emit_object("widgets.volume2", "mouse.scrolled", { INFO = { delta = "1", modifier = "ctrl" } })
+  expect(
+    state.execs[#state.execs].command == "/opt/homebrew/bin/aerospace volume set 1 --no-gui",
+    "scroll up from 0% did not apply 1%"
   )
   state.execs[#state.execs].callback("", 0)
   expect(state.begin_configs == state.end_configs and state.config_depth == 0, "unbalanced volume config transactions")
@@ -1062,6 +1208,7 @@ local function test_calendar()
   dofile(sketchybar_root .. "/items/calendar.lua")
   local calendar = find_object(state, function(object) return object.properties.click_script == "open -a 'Calendar'" end)
   expect(calendar, "calendar item is missing")
+  expect(calendar.properties.updates == true, "calendar must keep updates enabled for fullscreen wake")
   expect(calendar.properties.icon.string == nil, "calendar rendered before its first update")
 
   expect(calendar.properties.update_freq == nil and state.subscriptions.routine == nil, "calendar still polls on routine")
@@ -1077,8 +1224,8 @@ local function test_calendar()
   expect(math.type(seconds) == "integer" and seconds >= 1 and seconds <= 60, "minute timer is not aligned to the boundary")
   state.delays[1]()
   expect(#state.delays == 2, "minute tick did not re-arm the timer")
-  state.emit("system_woke")
-  expect(#state.delays == 3, "wake did not restart the clock")
+  state.emit_while_hidden("system_woke")
+  expect(#state.delays == 3, "fullscreen wake did not restart the clock")
   local sets = calendar.set_count
   state.delays[2]()
   expect(#state.delays == 3 and calendar.set_count == sets, "stale minute timer kept ticking")
@@ -1179,7 +1326,7 @@ local function test_spaces_nil_fields_do_not_deadlock()
   expect(#state.delays == 1 and state.delay_seconds[1] == 1, "nil display at startup did not schedule a retry")
 
   state.delays[1]()
-  expect(#state.execs == 4, "nil display at startup stranded full_refresh_running")
+  expect(#state.execs == 2, "nil display at startup stranded full_refresh_running")
   complete_full(state, workspace_rows(true, "2"), {
     "malformed-window-row",
     { workspace = "1" },
@@ -1196,11 +1343,11 @@ local function test_spaces_nil_fields_do_not_deadlock()
   local before_transient = #state.execs
   state.emit("display_change")
   state.emit("forced")
-  expect(#state.execs == before_transient + 2, "overlapping full refresh did not wait in queue")
+  expect(#state.execs == before_transient + 1, "overlapping full refresh did not wait in queue")
   complete_full(state, missing_display_cached, { { workspace = "1", ["app-name"] = "kitty" } })
   expect(state.objects["space.1"].properties.display == 1, "nil display overwrote last-good display")
   expect(state.objects["space.1"].properties.label.string == "S", "nil display applied partial windows")
-  expect(#state.execs == before_transient + 4, "transient nil display deadlocked queued forced refresh")
+  expect(#state.execs == before_transient + 2, "transient nil display deadlocked queued forced refresh")
 
   complete_full(state, workspace_rows(false, "3"), {
     { workspace = "1" },
@@ -1221,7 +1368,7 @@ local function test_spaces_nil_fields_do_not_deadlock()
 
   local before_final_forced = #state.execs
   state.emit("forced")
-  expect(#state.execs == before_final_forced + 2, "nil app-name in windows-only refresh deadlocked subsequent forced refresh")
+  expect(#state.execs == before_final_forced + 1, "nil app-name in windows-only refresh deadlocked subsequent forced refresh")
   complete_full(state, workspace_rows(true, "3"), { { workspace = "3", ["app-name"] = "Arc" } })
   expect(state.begin_configs == state.end_configs and state.config_depth == 0, "unbalanced config transactions after nil-field recovery")
 end

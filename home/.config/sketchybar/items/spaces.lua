@@ -125,6 +125,8 @@ local function parse_windows(rows)
 end
 
 local update_spaces
+local full_refresh_command = [[/opt/homebrew/bin/aerospace eval "echo -- '{\"workspaces\":' && list-workspaces --all --format '%{workspace} %{workspace-is-focused} %{monitor-appkit-nsscreen-screens-id}' --json && echo -- ',\"windows\":' && list-windows --all --format '%{workspace} %{app-name}' --json && echo -- '}'"]]
+local windows_refresh_command = "/opt/homebrew/bin/aerospace list-windows --all --format '%{workspace} %{app-name}' --json"
 
 -- At login AeroSpace and the bar start in no defined order, so the first
 -- queries can fail with a refused connection and nothing else would refresh
@@ -150,8 +152,6 @@ update_spaces = function(windows_only)
 
   full_refresh_running = true
   local current_focus_revision = focus_revision
-  local results = {}
-  local completed = 0
 
   local function finish()
     full_refresh_running = false
@@ -163,106 +163,91 @@ update_spaces = function(windows_only)
     end
   end
 
-  local function receive(name, result, exit_code)
-    results[name] = {
-      output = result,
-      ok = exit_code == 0,
-    }
-    completed = completed + 1
-    if completed ~= 2 then return end
-    if not results.workspaces.ok or not results.windows.ok then
-      schedule_startup_retry()
-      finish()
-      return
-    end
+  sbar.exec(
+    windows_only and windows_refresh_command or full_refresh_command,
+    function(result, exit_code)
+      if exit_code ~= 0 or type(result) ~= "table" then
+        schedule_startup_retry()
+        finish()
+        return
+      end
 
-    local workspace_displays, queried_focus, display_count
-    if windows_only then
-      workspace_displays = cached_workspaces.displays
-      display_count = cached_workspaces.display_count
-    else
-      workspace_displays, queried_focus, display_count = parse_workspaces(results.workspaces.output)
-    end
-    local icons_by_workspace = parse_windows(results.windows.output)
-    if not workspace_displays or not icons_by_workspace then
-      schedule_startup_retry()
-      finish()
-      return
-    end
+      local workspace_displays, queried_focus, display_count, windows_output
+      if windows_only then
+        workspace_displays = cached_workspaces.displays
+        display_count = cached_workspaces.display_count
+        windows_output = result
+      else
+        workspace_displays, queried_focus, display_count = parse_workspaces(result.workspaces)
+        windows_output = result.windows
+      end
+      local icons_by_workspace = parse_windows(windows_output)
+      if not workspace_displays or not icons_by_workspace then
+        schedule_startup_retry()
+        finish()
+        return
+      end
 
-    local selected_workspace = queried_focus
-    if windows_only or focus_revision ~= current_focus_revision then
-      selected_workspace = focused_workspace
-    end
-    focused_workspace = selected_workspace
-    if not windows_only then
-      cached_workspaces = {
-        displays = workspace_displays,
-        display_count = display_count,
-      }
-    end
-
-    local config_opened = false
-    for index, workspace in ipairs(workspace_names) do
-      local display = workspace_displays[workspace]
-      local has_windows = #icons_by_workspace[workspace] > 0
-      local available = display_count > 1 or index <= 6 or has_windows
-      local selected = workspace == selected_workspace
-      local icon_line = has_windows and table.concat(icons_by_workspace[workspace]) or " —"
-      workspace_available[workspace] = available
-      local drawing = spaces_mode_visible and (available or selected)
-      local previous = rendered[workspace]
-      if not previous or previous.display ~= display or previous.drawing ~= drawing
-        or previous.selected ~= selected or previous.icon_line ~= icon_line then
-        if not config_opened then
-          sbar.begin_config()
-          config_opened = true
-        end
-        rendered[workspace] = {
-          display = display, drawing = drawing, selected = selected, icon_line = icon_line,
+      local selected_workspace = queried_focus
+      if windows_only or focus_revision ~= current_focus_revision then
+        selected_workspace = focused_workspace
+      end
+      focused_workspace = selected_workspace
+      if not windows_only then
+        cached_workspaces = {
+          displays = workspace_displays,
+          display_count = display_count,
         }
-        spaces[workspace]:set({
-          display = display,
-          drawing = drawing,
-          icon = { highlight = selected },
-          label = {
-            string = icon_line,
-            highlight = selected,
-          },
-          background = { border_color = selected and colors.black or colors.bg2 },
-        })
+      end
+
+      local config_opened = false
+      for index, workspace in ipairs(workspace_names) do
+        local display = workspace_displays[workspace]
+        local has_windows = #icons_by_workspace[workspace] > 0
+        local available = display_count > 1 or index <= 6 or has_windows
+        local selected = workspace == selected_workspace
+        local icon_line = has_windows and table.concat(icons_by_workspace[workspace]) or " —"
+        workspace_available[workspace] = available
+        local drawing = spaces_mode_visible and (available or selected)
+        local previous = rendered[workspace]
         if not previous or previous.display ~= display or previous.drawing ~= drawing
-          or previous.selected ~= selected then
-          space_brackets[workspace]:set({
+          or previous.selected ~= selected or previous.icon_line ~= icon_line then
+          if not config_opened then
+            sbar.begin_config()
+            config_opened = true
+          end
+          rendered[workspace] = {
+            display = display, drawing = drawing, selected = selected, icon_line = icon_line,
+          }
+          spaces[workspace]:set({
             display = display,
             drawing = drawing,
-            background = { border_color = selected and colors.grey or colors.bg2 },
+            icon = { highlight = selected },
+            label = {
+              string = icon_line,
+              highlight = selected,
+            },
+            background = { border_color = selected and colors.black or colors.bg2 },
           })
-        end
-        if not previous or previous.display ~= display or previous.drawing ~= drawing then
-          space_paddings[workspace]:set({
-            display = display,
-            drawing = drawing,
-          })
+          if not previous or previous.display ~= display or previous.drawing ~= drawing
+            or previous.selected ~= selected then
+            space_brackets[workspace]:set({
+              display = display,
+              drawing = drawing,
+              background = { border_color = selected and colors.grey or colors.bg2 },
+            })
+          end
+          if not previous or previous.display ~= display or previous.drawing ~= drawing then
+            space_paddings[workspace]:set({
+              display = display,
+              drawing = drawing,
+            })
+          end
         end
       end
+      if config_opened then sbar.end_config() end
+      finish()
     end
-    if config_opened then sbar.end_config() end
-    finish()
-  end
-
-  if windows_only then
-    results.workspaces = { ok = true }
-    completed = 1
-  else
-    sbar.exec(
-      "/opt/homebrew/bin/aerospace list-workspaces --all --format '%{workspace} %{workspace-is-focused} %{monitor-appkit-nsscreen-screens-id}' --json",
-      function(result, exit_code) receive("workspaces", result, exit_code) end
-    )
-  end
-  sbar.exec(
-    "/opt/homebrew/bin/aerospace list-windows --all --format '%{workspace} %{app-name}' --json",
-    function(result, exit_code) receive("windows", result, exit_code) end
   )
 end
 
@@ -395,6 +380,7 @@ for index, workspace in ipairs(workspace_names) do
   })
 
   space:subscribe("mouse.clicked", function(env)
+    if workspace == focused_workspace then return end
     if env.BUTTON == "right" then
       sbar.exec(
         "/opt/homebrew/bin/aerospace move-node-to-workspace --focus-follows-window " .. workspace,
@@ -418,6 +404,7 @@ local space_window_observer = sbar.add("item", {
 })
 
 local spaces_indicator = sbar.add("item", {
+  updates = true,
   padding_left = -3,
   padding_right = 0,
   icon = {
