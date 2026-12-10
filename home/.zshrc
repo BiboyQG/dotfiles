@@ -12,11 +12,16 @@ if [[ -r "$ZINIT_HOME/zinit.zsh" ]]; then
 	ZINIT[ZCOMPDUMP_PATH]="${ZDOTDIR:-$HOME}/.zcompdump-${ZSH_VERSION}"
 
 	ZSH_AUTOSUGGEST_MANUAL_REBIND=1
-	zinit light-mode depth=1 for \
-		zsh-users/zsh-completions \
-		Aloxaf/fzf-tab
-	zinit wait lucid for OMZL::git.zsh OMZP::git
+	zinit wait lucid blockf light-mode depth=1 \
+		atclone'rm -f -- "${ZDOTDIR:-$HOME}"/.zcompdump*(N)' \
+		atpull'zinit creinstall -q .; rm -f -- "${ZDOTDIR:-$HOME}"/.zcompdump*(N)' \
+		for zsh-users/zsh-completions
+	zinit wait lucid for \
+		OMZL::git.zsh \
+		atload"zicdreplay" OMZP::git
 	zinit wait lucid light-mode depth=1 for \
+		atload'if (( $+commands[fzf] )); then fzf_default_completion=fzf-tab-complete; _cached_init fzf --zsh; fi' \
+			Aloxaf/fzf-tab \
 		atload"_zsh_autosuggest_start" zsh-users/zsh-autosuggestions \
 		zsh-users/zsh-syntax-highlighting
 else
@@ -59,7 +64,7 @@ setopt hist_save_no_dups
 setopt hist_find_no_dups
 
 zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'
-zstyle ':completion:*' list-colors "${(s.:.)LS_COLORS}"
+zstyle ':completion:*' list-colors "${(s.:.)LS_COLORS:-di=1;34:ln=1;36:so=1;35:pi=33:ex=1;32:bd=34;46:cd=34;43:su=30;41:sg=30;46:tw=30;42:ow=30;43}"
 zstyle ':completion:*' menu no
 zstyle ':fzf-tab:complete:cd:*' fzf-preview 'eza --color=always --icons=always $realpath'
 
@@ -102,8 +107,9 @@ _cached_init() {
 }
 (( $+commands[starship] )) && _cached_init starship init zsh
 (( $+commands[zoxide] )) && _cached_init zoxide init --cmd cd zsh
-(( $+functions[fzf-tab-complete] )) && fzf_default_completion=fzf-tab-complete
-(( $+commands[fzf] )) && _cached_init fzf --zsh
+if ! (( $+functions[zinit] )) && (( $+commands[fzf] )); then
+	_cached_init fzf --zsh
+fi
 if (( $+commands[direnv] )); then
 	_cached_init direnv hook zsh
 	if (( $+functions[_direnv_hook] )); then
