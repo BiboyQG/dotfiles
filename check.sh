@@ -8,10 +8,10 @@ unset PYTHONOPTIMIZE
 
 ROOT="${0:A:h}"
 cd "$ROOT"
+source "$ROOT/lib/process_tree.zsh"
 
 RUN_LIVE_CHECKS=0
 BREW_AUDIT_INCOMPLETE=0
-FOLDING_MANIFEST="$ROOT/stow-target-dirs.txt"
 
 usage() {
   printf "usage: zsh check.sh [--live]\n"
@@ -83,44 +83,7 @@ cleanup() {
   CLEANED_UP=1
   local -a active_pids=("${(@k)BACKGROUND_PIDS}")
   if (( ${#active_pids[@]} )); then
-    local descendants pid
-    descendants="$(
-      command ps -ax -o pid=,ppid= 2>/dev/null | command awk -v roots="${active_pids[*]}" '
-        BEGIN {
-          n = split(roots, r, " ")
-          for (i = 1; i <= n; i++) if (r[i] != "") target[r[i]] = 1
-        }
-        {
-          pid = $1 + 0
-          ppid = $2 + 0
-          parent[pid] = ppid
-          pids[++count] = pid
-        }
-        END {
-          changed = 1
-          while (changed) {
-            changed = 0
-            for (i = 1; i <= count; i++) {
-              p = pids[i]
-              if (!target[p] && target[parent[p]]) {
-                target[p] = 1
-                changed = 1
-              }
-            }
-          }
-          for (i = 1; i <= count; i++) {
-            p = pids[i]
-            if (target[p]) print p
-          }
-        }
-      '
-    )" || descendants=""
-    for pid in "${active_pids[@]}" ${=descendants}; do
-      kill "$pid" >/dev/null 2>&1 || true
-    done
-    for pid in "${active_pids[@]}"; do
-      wait "$pid" 2>/dev/null || true
-    done
+    kill_process_trees "${active_pids[@]}"
     BACKGROUND_PIDS=()
   fi
   if [[ -S "$TMUX_SOCKET" ]]; then
@@ -151,10 +114,6 @@ assert_line() {
     printf "Missing expected output: %s\n" "$expected" >&2
     exit 1
   }
-}
-
-create_stow_target() {
-  mkdir -p -- "$1"/${^${(f)manifest_target_dirs}}
 }
 
 write_stow_plan() {
@@ -200,7 +159,6 @@ snapshot_git() {
   env "${SNAPSHOT_GIT_ENV[@]}" git "$@"
 }
 snapshot_git add -A -- :/
-snapshot_git ls-files --error-unmatch -- stow-target-dirs.txt >/dev/null
 snapshot_git checkout-index --all --prefix="$CANDIDATE_ROOT/"
 
 # Several background specs and live/preflight checks source setup.sh and
@@ -257,6 +215,7 @@ import sys
 from pathlib import Path
 
 FACE_KEYS = ("font_family", "bold_font", "italic_font", "bold_italic_font")
+REQUIRED_FAMILIES = {"Symbols Nerd Font Mono", "SF Mono"}
 MATCH_FORMAT = "%{file}\t%{index}\t%{postscriptname}\t%{family}\n"
 SCAN_FORMAT = "%{file}\t%{index}\t%{postscriptname}\t%{family}\n"
 
@@ -305,7 +264,7 @@ for key in FACE_KEYS:
 
 if not symbol_families:
     raise SystemExit("Kitty configuration has no symbol_map families")
-for family in sorted(symbol_families):
+for family in sorted(symbol_families | REQUIRED_FAMILIES):
     file_name, index, _, families = font_match(family)
     if family not in aliases(families):
         raise SystemExit(f"fontconfig fell back while resolving family {family!r}")
@@ -367,13 +326,8 @@ LUA
     # The aerospace CLI needs the real user session, so no ISOLATED_ENV here.
     zsh -fc '
       source "$1"
-      deferred=0
-      info() { deferred=1; }
-      preflight_aerospace_config
-      if (( deferred )); then
-        printf "AeroSpace is not running.\n" >&2
-        exit 1
-      fi
+      log() { :; }
+      preflight_aerospace_config --no-defer
     ' setup-aerospace "$ROOT/setup.sh"
   ) >"$CHECK_WORK_DIR/live-aerospace.log" 2>&1 &
   LIVE_CHECK_PIDS[aerospace]="$!"
@@ -396,16 +350,11 @@ LUA
       "XDG_CACHE_HOME=$tmux_live_home/.cache"
       "XDG_STATE_HOME=$tmux_live_home/.local/state"
     )
-    manifest_target_dirs="$(
-      env "${tmux_live_env[@]}" zsh -fc \
-        'source "$1"; stow_target_directories' zsh "$ROOT/setup.sh"
-    )"
-    [[ -n "$manifest_target_dirs" ]]
-    create_stow_target "$tmux_live_home"
+    mkdir -p "$tmux_live_home"
     (
       cd "$ISOLATED_TMP"
       env HOME="$STOW_CONFIG_HOME" LC_ALL=C \
-        stow --dir="$ROOT" --target="$tmux_live_home" home
+        stow --dir="$ROOT" --no-folding --target="$tmux_live_home" home
     )
     mkdir -p "$tmux_live_home/.tmux"
     ln -s "$installed_tmux_plugins" "$tmux_live_home/.tmux/plugins"
@@ -485,13 +434,12 @@ mkdir -p \
   "$SETUP_FIXTURE_HOME/.config/preflight-boundary" \
   "$SETUP_FIXTURE_TMP" \
   "$SETUP_SNAPSHOT_DIR"
-cp "$FOLDING_MANIFEST" "$SETUP_FIXTURE_SOURCE/stow-target-dirs.txt"
-printf '.config/preflight-boundary\n' \
-  >>"$SETUP_FIXTURE_SOURCE/stow-target-dirs.txt"
 cp home/.stow-local-ignore \
   "$SETUP_FIXTURE_SOURCE/home/.stow-local-ignore"
 printf 'fixture-ignored\n' \
   >>"$SETUP_FIXTURE_SOURCE/home/.stow-local-ignore"
+printf '# fixture zprofile\n' \
+  >"$SETUP_FIXTURE_SOURCE/home/.zprofile"
 printf 'font_family fixture\n' \
   >"$SETUP_FIXTURE_SOURCE/home/.config/kitty/kitty.conf"
 printf '%s\n' --adopt '--ignore=^never-match-home$' \
@@ -625,6 +573,7 @@ run_setup_preflight() {
       killall() { poison killall; }
       mkdir() { poison mkdir; }
       mv() { poison mv; }
+      nvram() { poison nvram; }
       open() { poison open; }
       osascript() { poison osascript; }
       rm() { poison rm; }
@@ -644,7 +593,7 @@ run_setup_preflight() {
           preflight_existing_git_checkouts
           ;;
         stow-real-conflict)
-          run_stow --dir="$DOTFILES_DIR" --restow --target="$HOME" home
+          run_stow --dir="$DOTFILES_DIR" --restow --no-folding --target="$HOME" home
           ;;
         *)
           exit 64
@@ -716,6 +665,20 @@ assert_setup_preflight dangling-symlink reject \
   "Stow conflict: $SETUP_FIXTURE_HOME/.config/yazi is not managed by this repository."
 rm -- "$SETUP_FIXTURE_HOME/.config/yazi"
 
+ln -s "$SETUP_FIXTURE_SOURCE/home/.zprofile" "$SETUP_FIXTURE_HOME/.zprofile"
+assert_setup_preflight abs-zprofile reject \
+  "Stow conflict: $SETUP_FIXTURE_HOME/.zprofile is not managed by this repository."
+rm -- "$SETUP_FIXTURE_HOME/.zprofile"
+
+ln -s "$SETUP_FIXTURE_SOURCE/home/.config/yazi" "$SETUP_FIXTURE_HOME/.config/yazi"
+assert_setup_preflight abs-dir reject \
+  "Stow conflict: $SETUP_FIXTURE_HOME/.config/yazi is not managed by this repository."
+rm -- "$SETUP_FIXTURE_HOME/.config/yazi"
+
+printf '# local login profile\n' >"$SETUP_FIXTURE_HOME/.zprofile"
+assert_setup_preflight plain-zprofile accept
+rm -- "$SETUP_FIXTURE_HOME/.zprofile"
+
 mkdir -p "$SETUP_FIXTURE_HOME/.config/kitty"
 printf 'foreign managed state\n' \
   >"$SETUP_FIXTURE_HOME/.config/kitty/kitty.conf"
@@ -751,8 +714,76 @@ assert_setup_preflight wrong-tmux-origin reject \
   -- existing-checkouts
 rm -rf -- "$SETUP_FIXTURE_HOME/.tmux"
 
-printf '../escape\n' >>"$SETUP_FIXTURE_SOURCE/stow-target-dirs.txt"
-assert_setup_preflight invalid reject 'Invalid Stow target directory: ../escape'
+env "${ISOLATED_ENV[@]}" HOME="$CHECK_WORK_DIR/link-dotfiles-work/home" zsh -fc '
+  set -euo pipefail
+  source "$1"
+  DOTFILES_DIR="${2:A}/src"
+  mkdir -p "$DOTFILES_DIR/home/.config/yazi" "$HOME/.config"
+  cp "$3/home/.stow-local-ignore" "$DOTFILES_DIR/home/.stow-local-ignore"
+  printf "# managed zprofile\n" >"$DOTFILES_DIR/home/.zprofile"
+  printf "[mgr]\n" >"$DOTFILES_DIR/home/.config/yazi/yazi.toml"
+  ln -s ../../src/home/.config/yazi "$HOME/.config/yazi"
+  printf "# custom zprofile\n" >"$HOME/.zprofile"
+  saved_have="${functions[have]}"
+  have() {
+    [[ "$1" != stow ]] && command -v "$1" >/dev/null 2>&1
+  }
+  preflight_dotfiles >/dev/null 2>&1
+  (( DOTFILES_PREFLIGHTED == 0 ))
+  functions[have]="$saved_have"
+  preflight_dotfiles >/dev/null 2>&1
+  (( DOTFILES_PREFLIGHTED == 1 ))
+  saved_preflight="${functions[preflight_dotfiles]}"
+  preflight_dotfiles() { exit 95; }
+  link_dotfiles >/dev/null 2>&1
+  (( DOTFILES_PREFLIGHTED == 0 ))
+  [[ ! -L "$HOME/.config/yazi" && -d "$HOME/.config/yazi" ]]
+  [[ -L "$HOME/.config/yazi/yazi.toml" ]]
+  [[ -L "$HOME/.zprofile" && -f "$HOME/.zprofile.local" ]]
+  [[ -f "$HOME/.gitconfig" && ! -L "$HOME/.gitconfig" ]]
+  standalone_calls=0
+  preflight_dotfiles() {
+    standalone_calls=$(( standalone_calls + 1 ))
+    eval "$saved_preflight"
+  }
+  link_dotfiles >/dev/null 2>&1
+  (( standalone_calls == 1 && DOTFILES_PREFLIGHTED == 0 ))
+' setup-link-dotfiles "$ROOT/setup.sh" "$CHECK_WORK_DIR/link-dotfiles-work" "$ROOT"
+
+env "${ISOLATED_ENV[@]}" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 zsh -fc '
+  set -euo pipefail
+  source "$1"
+  work="$2"
+  mkdir -p "$work"
+  git init --quiet --initial-branch=main "$work/upstream1"
+  git -C "$work/upstream1" config user.email test@example.com
+  git -C "$work/upstream1" config user.name Test
+  printf "v1\n" >"$work/upstream1/version.txt"
+  git -C "$work/upstream1" add version.txt
+  git -C "$work/upstream1" commit --quiet -m "v1"
+  git -C "$work/upstream1" tag v2.1.3
+
+  ensure_latest_git_checkout "file://$work/upstream1" "$work/checkout" >/dev/null 2>&1
+  [[ "$(<"$work/checkout/version.txt")" == "v1" ]]
+  git clone --quiet --depth=1 -b v2.1.3 "file://$work/upstream1" "$work/tag-checkout" 2>/dev/null
+  ! git -C "$work/tag-checkout" show-ref --verify --quiet refs/remotes/origin/HEAD
+  ! git -C "$work/tag-checkout" show-ref --verify --quiet refs/remotes/origin/main
+
+  cp -R "$work/upstream1" "$work/upstream2"
+  printf "v2\n" >"$work/upstream2/version.txt"
+  git -C "$work/upstream2" commit --quiet --amend -am "v2-force"
+  git -C "$work/checkout" remote set-head origin --delete
+
+  ensure_latest_git_checkout "file://$work/upstream2" "$work/checkout" >/dev/null 2>&1
+  [[ "$(git -C "$work/checkout" remote get-url origin)" == "file://$work/upstream2" ]]
+  [[ "$(git -C "$work/checkout" symbolic-ref --short refs/remotes/origin/HEAD)" == "origin/main" ]]
+  [[ "$(<"$work/checkout/version.txt")" == "v2" ]]
+
+  ensure_latest_git_checkout "file://$work/upstream2" "$work/tag-checkout" >/dev/null 2>&1
+  [[ "$(git -C "$work/tag-checkout" remote get-url origin)" == "file://$work/upstream2" ]]
+  [[ "$(git -C "$work/tag-checkout" symbolic-ref --short refs/remotes/origin/HEAD)" == "origin/main" ]]
+  [[ "$(<"$work/tag-checkout/version.txt")" == "v2" ]]
+' setup-git-checkout "$ROOT/setup.sh" "$CHECK_WORK_DIR/git-checkout-fixture"
 
 env "${ISOLATED_ENV[@]}" HOME="$CHECK_WORK_DIR/tmux-plugin-home" zsh -fc '
   set -euo pipefail
@@ -828,8 +859,8 @@ run_setup_cli() {
     POISON_MARKER="$2"
     shift 2
     poison() { print -r -- "$1" >>"$POISON_MARKER"; return 97; }
-    for name in brew curl defaults git killall make open osascript stow sudo ya \
-      ${(k)functions:#(main|parse_args|usage|cleanup_sudo|poison)}; do
+    for name in brew curl defaults git killall make nvram open osascript stow sudo ya \
+      ${(k)functions:#(main|parse_args|usage|cleanup_sudo|kill_process_trees|poison)}; do
       functions[$name]="poison $name"
     done
     main "$@"
@@ -1072,29 +1103,10 @@ for tmux_line in "${(@f)tmux_conf}"; do
   fi
 done
 
-log "Reading the Stow target-directory manifest"
-manifest_target_dirs="$(
-  env "${ISOLATED_ENV[@]}" zsh -fc \
-    'source "$1"; stow_target_directories' zsh "$ROOT/setup.sh"
-)"
-manifest_file_lines="$(
-  sed -E -e 's/^[[:space:]]+//' -e 's/[[:space:]]+$//' -e '/^(#|$)/d' \
-    "$FOLDING_MANIFEST"
-)"
-[[ -n "$manifest_target_dirs" && "$manifest_target_dirs" == "$manifest_file_lines" ]] || {
-  printf "setup.sh does not consume the Stow folding manifest exactly.\n" >&2
-  exit 1
-}
-# Codex writes machine-local state into ~/.codex, so Stow must link its files
-# into a real directory instead of folding the directory into the repository.
-assert_line "$manifest_target_dirs" ".codex"
-assert_line "$manifest_target_dirs" ".config/zed"
-assert_line "$manifest_target_dirs" ".gemini/config/rules"
-
 log "Checking home package source boundaries"
 boundary_failed=0
 stow_target="$CHECK_WORK_DIR/stow-target"
-create_stow_target "$stow_target"
+mkdir -p "$stow_target"
 
 worktree_leaf_plan="$CHECK_WORK_DIR/stow-worktree-leaf.plan"
 candidate_leaf_plan="$CHECK_WORK_DIR/stow-candidate-leaf.plan"
@@ -1166,7 +1178,7 @@ fi
 if (( RUN_LIVE_CHECKS )); then
   live_check_failed=0
   for entry in \
-    "kitty_fonts:Checking installed Kitty font faces:live-kitty-fonts.log" \
+    "kitty_fonts:Checking installed font faces:live-kitty-fonts.log" \
     "sketchybar_font:Checking installed SketchyBar app font mapping:live-sketchybar-font.log" \
     "aerospace:Checking live AeroSpace configuration:live-aerospace.log" \
     "tmux:Checking tmux configuration in an isolated live server:live-tmux.log" \

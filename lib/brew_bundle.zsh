@@ -72,30 +72,48 @@ brew_bundle_cask_skip() {
 
 brew_bundle_report_extras() {
   local brewfile="$1"
-  local output exit_code=0
+  local output line exit_code=0
+  local in_cache_cleanup=0 has_heading=0 has_notice=0 has_error=0
+  local -a kept_lines=()
 
   # Cleanup lists what is installed but not declared; it ignores
   # HOMEBREW_BUNDLE_CASK_SKIP, so the skip list is not computed here.
-  output="$(brew bundle cleanup --file="$brewfile" --verbose </dev/null 2>&1)" || exit_code=$?
-  [[ -z "$output" ]] || print -r -- "$output"
-  (( exit_code == 0 )) && return 0
+  output="$(brew bundle cleanup --file="$brewfile" --formula --cask --tap </dev/null 2>&1)" || exit_code=$?
+  if [[ -n "$output" ]]; then
+    for line in "${(@f)output}"; do
+      [[ -z "$line" ]] && continue
+      if [[ "$line" == (Error:|fatal:)* ]]; then
+        has_error=1
+        in_cache_cleanup=0
+        kept_lines+=("$line")
+      elif [[ "$line" == "Would untap:" || "$line" == "Would uninstall "?*":" ]]; then
+        has_heading=1
+        in_cache_cleanup=0
+        kept_lines+=("$line")
+      elif [[ "$line" == 'Would `brew cleanup`:' ]]; then
+        in_cache_cleanup=1
+      elif [[ "$line" == 'Run `brew bundle cleanup --force` to make these changes.' ]]; then
+        has_notice=1
+        in_cache_cleanup=0
+        (( has_heading )) && kept_lines+=("$line")
+      elif (( ! in_cache_cleanup )); then
+        kept_lines+=("$line")
+      fi
+    done
+  fi
+
+  if (( exit_code == 0 )); then
+    (( ${#kept_lines[@]} )) && print -rl -- "${kept_lines[@]}"
+    return 0
+  fi
 
   # Exit 1 also covers failures before the dry-run report is complete. Only
   # accept the completed report, including Homebrew's final action notice.
-  if (( exit_code == 1 )); then
-    local line has_heading=0 has_notice=0 has_error=0
-    for line in "${(@f)output}"; do
-      if [[ "$line" == "Would untap:" || "$line" == "Would uninstall "?*":" ]]; then
-        has_heading=1
-      elif [[ "$line" == 'Run `brew bundle cleanup --force` to make these changes.' ]]; then
-        has_notice=1
-      elif [[ "$line" == (Error:|fatal:)* ]]; then
-        has_error=1
-        break
-      fi
-    done
-    (( has_heading && has_notice && ! has_error )) && return 0
+  if (( exit_code == 1 && has_heading && has_notice && ! has_error )); then
+    print -rl -- "${kept_lines[@]}"
+    return 0
   fi
+  [[ -z "$output" ]] || print -r -- "$output"
   printf 'WARN: Optional Homebrew cleanup audit did not complete (exit %s).\n' "$exit_code" >&2
   return "$exit_code"
 }

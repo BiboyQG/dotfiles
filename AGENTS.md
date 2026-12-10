@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-This repository manages dotfiles for an Apple Silicon Mac; Intel Macs are not supported. Deployable files live in the `home/` GNU Stow package; the per-directory layout is in `docs/setup.md`. Repository tooling stays at the root: `setup.sh` installs and links the environment, `check.sh` validates it, `Brewfile` declares packages, `stow-target-dirs.txt` lists the deployed directories that must stay real directories, and `lib/` holds the zsh helpers that `setup.sh` runs. User documentation is in `docs/`.
+This repository manages dotfiles for an Apple Silicon Mac; Intel Macs are not supported. Deployable files live in the `home/` GNU Stow package and are linked with `stow --no-folding` so deployed directories stay real directories; the per-directory layout is in `docs/setup.md`. Repository tooling stays at the root: `setup.sh` installs and links the environment, `check.sh` validates it, `Brewfile` declares packages, and `lib/` holds the zsh helpers that `setup.sh` and `check.sh` run. User documentation is in `docs/`.
 
 ## Build, Test, and Development Commands
 
@@ -26,4 +26,4 @@ Follow the established Conventional Commit style, such as `fix(yazi): restore zo
 
 ## Security & Local Configuration
 
-Do not commit secrets, tokens, generated application state, or machine-local Codex or Claude Code data. Put login-shell overrides in untracked `~/.zprofile.local` and machine-local Git settings in untracked `~/.gitconfig` (the tracked config is `home/.config/git/config`). Update `home/.stow-local-ignore` when a new generated path must remain undeployed, and `stow-target-dirs.txt` when a new deployed directory must stay a real directory.
+Do not commit secrets, tokens, generated application state, or machine-local Codex or Claude Code data. Put login-shell overrides in untracked `~/.zprofile.local` and machine-local Git settings in untracked `~/.gitconfig` (the tracked config is `home/.config/git/config`). Update `home/.stow-local-ignore` when a new generated path must remain undeployed; `stow --no-folding` keeps every deployed directory a real directory.

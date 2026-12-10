@@ -103,15 +103,54 @@ def check_skip_cases(work: Path, mock_bin: Path, apps: Path, empty_apps: Path) -
 def check_extras_and_linkage(work: Path, mock_bin: Path) -> None:
     section = work / "extras-linkage"
     section.mkdir()
+    cache_block = (
+        "Would `brew cleanup`:\n"
+        "Would remove: /opt/homebrew/Cellar/xz/5.8.4 (96 files, 2.7MB)\n"
+        "Would remove: /Users/example/Library/Caches/Homebrew/foo--1.0.tar.gz (1MB)\n"
+        "Would remove (empty directory): /opt/homebrew/lib/gio\n"
+    )
     extras_cases = (
-        ("clean", 0, "", "", 0),
-        ("extra formula", 1, "Would uninstall formulae:\nexample\n" + NOTICE, "", 0),
-        ("extra tap", 1, "Would untap:\nexample/tap\n" + NOTICE, "", 0),
-        ("load failure", 1, "", "Error: unable to load formula\n", 1),
-        ("partial report", 1, "Would uninstall formulae:\nexample\n", "Error: interrupted\n", 1),
-        ("unknown exit 1", 1, "unexpected output\n", "", 1),
-        ("error after report", 1, "Would untap:\nexample/tap\n" + NOTICE, "Error: failed\n", 1),
-        ("other failure", 2, "Would untap:\nexample/tap\n" + NOTICE, "", 2),
+        ("clean", 0, "", "", 0, ""),
+        ("clean with cache cleanup block", 0, cache_block + NOTICE, "", 0, ""),
+        (
+            "extra formula",
+            1,
+            "Would uninstall formulae:\nexample\n" + NOTICE,
+            "",
+            0,
+            "Would uninstall formulae:\nexample\n" + NOTICE,
+        ),
+        (
+            "extra cask and formula with cache cleanup block",
+            1,
+            "Would uninstall casks:\nlibreoffice\nWould uninstall formulae:\nexample\n"
+            + cache_block
+            + NOTICE,
+            "",
+            0,
+            "Would uninstall casks:\nlibreoffice\nWould uninstall formulae:\nexample\n" + NOTICE,
+        ),
+        (
+            "extra tap with cache cleanup block",
+            1,
+            "Would untap:\nexample/tap\n" + cache_block + NOTICE,
+            "",
+            0,
+            "Would untap:\nexample/tap\n" + NOTICE,
+        ),
+        ("load failure", 1, "", "Error: unable to load formula\n", 1, "Error: unable to load formula\n"),
+        ("partial report", 1, "Would uninstall formulae:\nexample\n", "Error: interrupted\n", 1, None),
+        ("unknown exit 1", 1, "unexpected output\n", "", 1, "unexpected output\n"),
+        ("error after report", 1, "Would untap:\nexample/tap\n" + NOTICE, "Error: failed\n", 1, None),
+        ("error inside cache cleanup block", 1, cache_block, "Error: permission denied\n", 1, None),
+        (
+            "other failure",
+            2,
+            "Would untap:\nexample/tap\n" + NOTICE,
+            "",
+            2,
+            "Would untap:\nexample/tap\n" + NOTICE,
+        ),
     )
     broken_block = (
         "==> Checking libgit2 linkage\n"
@@ -156,7 +195,7 @@ def check_extras_and_linkage(work: Path, mock_bin: Path) -> None:
         'source "$1/lib/brew_bundle.zsh"',
         "set +e",
     ]
-    for idx, (_name, code, output, error, _expected) in enumerate(extras_cases):
+    for idx, (_name, code, output, error, _expected, _expected_out) in enumerate(extras_cases):
         case_dir = section / f"extras-{idx}"
         case_dir.mkdir()
         (case_dir / "fixture-out").write_text(output, encoding="utf-8")
@@ -197,11 +236,14 @@ def check_extras_and_linkage(work: Path, mock_bin: Path) -> None:
     )
     assert batch.stdout == "" and batch.stderr == "", batch
 
-    for idx, (name, _code, _output, _error, expected) in enumerate(extras_cases):
+    for idx, (name, _code, _output, _error, expected, expected_out) in enumerate(extras_cases):
         case_dir = section / f"extras-{idx}"
         rc = int((case_dir / "rc").read_text(encoding="utf-8").strip())
+        out = (case_dir / "out").read_text(encoding="utf-8")
         err = (case_dir / "err").read_text(encoding="utf-8")
-        assert rc == expected, (name, rc, err)
+        assert rc == expected, (name, rc, out, err)
+        if expected_out is not None:
+            assert out == expected_out, (name, out, err)
         assert ("audit did not complete" in err) == (expected != 0), (name, err)
 
     for idx, (name, _code, _output, _error, expected_code, expected_stderr) in enumerate(linkage_cases):
@@ -264,7 +306,11 @@ def check_install_and_setup_helpers(work: Path, mock_bin: Path) -> None:
         "set -eu\n"
         'printf "# polluted\\n" >>"$HOME/.zprofile"\n'
         'mkdir -p "$CODEX_HOME" "$CODEX_INSTALL_DIR"\n'
-        'printf "#!/bin/sh\\nprintf \\"codex 0.fixture\\\\n\\"\\n" >"$CODEX_INSTALL_DIR/codex"\n'
+        'cat >"$CODEX_INSTALL_DIR/codex" <<\x27CODEX\x27\n'
+        "#!/bin/sh\n"
+        'printf "%s\\n" "$*" >>"${CODEX_CALLS_FILE:?}"\n'
+        'printf "codex 0.fixture\\n"\n'
+        "CODEX\n"
         'chmod +x "$CODEX_INSTALL_DIR/codex"\n'
         "INSTALLER\n",
     )
@@ -354,6 +400,7 @@ print -r -- "$?" >{str(section / "services/rc")!r}
 (
   set -euo pipefail
   export HOME={str(section / "codex-zinit")!r}
+  export CODEX_CALLS_FILE="$HOME/codex-calls"
   export ZDOTDIR="$HOME/zdotdir"
   export XDG_DATA_HOME={str(section / "codex-zinit/xdg")!r}
   export XDG_STATE_HOME={str(section / "codex-zinit/state")!r}
@@ -364,6 +411,8 @@ print -r -- "$?" >{str(section / "services/rc")!r}
   install_codex_cli
   [[ "$(<"$HOME/.zprofile")" == "KEEP_ZPROFILE" ]]
   [[ -x "$HOME/.local/bin/codex" && -d "$HOME/.codex" ]]
+  install_codex_cli
+  [[ "$(<"$HOME/.zprofile")" == "KEEP_ZPROFILE" ]]
   mkdir -p "$XDG_DATA_HOME/zinit/zinit.git" \
     "$XDG_DATA_HOME/zinit/plugins/zsh-users---zsh-syntax-highlighting/highlighters/main" \
     "$HOME/fpath"
@@ -438,7 +487,7 @@ print -r -- "$?" >{str(section / "codex-zinit/rc")!r}
     assert clean_rc == 0, (clean_rc, clean_err)
     assert clean_err == "", clean_err
     assert clean_calls == [
-        f"bundle install --file={ROOT / 'Brewfile'} [ skip= no_au= no_ask= dev= ]",
+        f"bundle install --file={ROOT / 'Brewfile'} [ skip= no_au= no_ask=1 dev= ]",
         "upgrade --formula [ skip= no_au=1 no_ask=1 dev= ]",
         "linkage --test [ skip= no_au=1 no_ask= dev=1 ]",
     ], clean_calls
@@ -446,7 +495,7 @@ print -r -- "$?" >{str(section / "codex-zinit/rc")!r}
     upg_rc, _upg_out, _upg_err, upg_calls = read_case("upgrade-fail")
     assert upg_rc == 1, upg_rc
     assert upg_calls == [
-        f"bundle install --file={ROOT / 'Brewfile'} [ skip= no_au= no_ask= dev= ]",
+        f"bundle install --file={ROOT / 'Brewfile'} [ skip= no_au= no_ask=1 dev= ]",
         "upgrade --formula [ skip= no_au=1 no_ask=1 dev= ]",
     ], upg_calls
 
@@ -490,6 +539,293 @@ print -r -- "$?" >{str(section / "codex-zinit/rc")!r}
     cz_rc, cz_out, cz_err, _ = read_case("codex-zinit")
     assert cz_rc == 0 and cz_err == "", (cz_rc, cz_out, cz_err)
     assert "codex 0.fixture\n" in cz_out, cz_out
+    assert (section / "codex-zinit/codex-calls").read_text(encoding="utf-8").splitlines() == [
+        "--version",
+        "--version",
+    ]
+
+
+def check_hardened_helpers(work: Path, mock_bin: Path) -> None:
+    section = work / "hardened"
+    section.mkdir()
+    script = '''
+set -euo pipefail
+work="$2"
+
+# 1. kill_process_trees signals deepest children before root PIDs without duplicating roots.
+(
+  source "$1/lib/process_tree.zsh"
+  pid_dir="$work/ptree"
+  mkdir -p "$pid_dir"
+  (
+    sleep 30 &
+    print -r -- "$!" >"$pid_dir/child"
+    wait
+  ) &
+  root_pid="$!"
+  for _ in {1..40}; do
+    [[ -s "$pid_dir/child" ]] && break
+    sleep 0.05
+  done
+  child_pid="$(<"$pid_dir/child")"
+  [[ -n "$child_pid" ]]
+  kill_order=()
+  kill() {
+    kill_order+=("$1")
+    builtin kill "$@"
+  }
+  kill_process_trees "$root_pid" "$root_pid"
+  unset -f kill
+  [[ "${kill_order[*]}" == "$child_pid $root_pid" ]]
+  ! builtin kill -0 "$child_pid" 2>/dev/null
+  ! builtin kill -0 "$root_pid" 2>/dev/null
+)
+
+# 2. cleanup_sudo reaps SUDO_KEEPALIVE_PID + child sleep, guards re-entrancy, and run_parallel_installers sets TMPDIR.
+(
+  source "$1/setup.sh"
+  keepalive_dir="$work/keepalive"
+  mkdir -p "$keepalive_dir"
+  (
+    sleep 30 &
+    print -r -- "$!" >"$keepalive_dir/sleep"
+    wait
+  ) &
+  SUDO_KEEPALIVE_PID="$!"
+  for _ in {1..40}; do
+    [[ -s "$keepalive_dir/sleep" ]] && break
+    sleep 0.05
+  done
+  sleep_pid="$(<"$keepalive_dir/sleep")"
+  INSTALLER_WORK_DIR="$keepalive_dir/work"
+  mkdir -p "$INSTALLER_WORK_DIR"
+  cleanup_sudo
+  (( CLEANED_UP == 1 ))
+  ! builtin kill -0 "$sleep_pid" 2>/dev/null
+  ! builtin kill -0 "$SUDO_KEEPALIVE_PID" 2>/dev/null 2>&1 || [[ -z "$SUDO_KEEPALIVE_PID" ]]
+  [[ ! -e "$keepalive_dir/work" ]]
+  kill_process_trees() { exit 97; }
+  cleanup_sudo
+)
+
+(
+  source "$1/setup.sh"
+  export HOME="$work/parallel-home"
+  for step in install_claude_cli install_codex_cli install_agy_cli install_zsh_stack \
+    install_kitty install_zed_cli install_sketchybar_assets install_tmux_plugins install_yazi_flavor; do
+    functions[$step]='[[ "$TMPDIR" == "$INSTALLER_WORK_DIR" ]]'
+  done
+  run_parallel_installers >/dev/null
+)
+
+# 3. install_kitty offline fallback skip and ln -sfn directory-symlink safety.
+(
+  source "$1/setup.sh"
+  export HOME="$work/kitty-home"
+  kitty_app="$work/kitty.app"
+  mkdir -p "$kitty_app/Contents/MacOS" "$HOME/.local/bin" "$work/existing-dir"
+  printf '#!/bin/sh\nprintf "kitty 0.41.0 created by Kovid Goyal\\n"\n' >"$kitty_app/Contents/MacOS/kitty"
+  printf '#!/bin/sh\nexit 0\n' >"$kitty_app/Contents/MacOS/kitten"
+  chmod +x "$kitty_app/Contents/MacOS/kitty" "$kitty_app/Contents/MacOS/kitten"
+  ln -s "$work/existing-dir" "$HOME/.local/bin/kitty"
+  curl() {
+    [[ "$*" == *current-version.txt* ]] && return 22
+    exit 96
+  }
+  SKIP_LOG_FILE="$work/kitty.skip"
+  install_kitty "$kitty_app" >/dev/null 2>&1
+  [[ "$(<"$work/kitty.skip")" == "Could not check the latest kitty release; keeping kitty 0.41.0." ]]
+  [[ -L "$HOME/.local/bin/kitty" && "$(readlink "$HOME/.local/bin/kitty")" == "$kitty_app/Contents/MacOS/kitty" ]]
+  [[ ! -e "$work/existing-dir/kitty" ]]
+)
+
+# 4. install_sketchybar_assets stamps commit + Lua _VERSION and rejects empty commit.
+(
+  source "$1/setup.sh"
+  export HOME="$work/sbar-home"
+  install_sketchybar_helpers() { :; }
+  mock_lua_ver="Lua 5.5"
+  mock_remote_head=""
+  clone_count=0
+  lua() { print -rn -- "$mock_lua_ver"; }
+  git() {
+    if [[ "$1" == ls-remote ]]; then
+      [[ -n "$mock_remote_head" ]] && printf "%s\tHEAD\n" "$mock_remote_head"
+      return 0
+    elif [[ "$1" == clone ]]; then
+      clone_count=$(( clone_count + 1 ))
+      mkdir -p "${@: -1}"
+      return 0
+    elif [[ "$1" == -C && "$3" == rev-parse ]]; then
+      printf "%s\n" "$mock_remote_head"
+      return 0
+    fi
+    exit 95
+  }
+  make() {
+    mkdir -p "$HOME/.local/share/sketchybar_lua"
+    : >"$HOME/.local/share/sketchybar_lua/sketchybar.so"
+  }
+  if install_sketchybar_assets >/dev/null 2>&1; then
+    exit 94
+  fi
+  mock_remote_head="0123456789abcdef0123456789abcdef01234567"
+  install_sketchybar_assets >/dev/null
+  (( clone_count == 1 ))
+  [[ "$(<"$HOME/.local/share/sketchybar_lua/.dotfiles-ref")" == "$mock_remote_head Lua 5.5" ]]
+  install_sketchybar_assets >/dev/null
+  (( clone_count == 1 ))
+  mock_lua_ver="Lua 5.6"
+  install_sketchybar_assets >/dev/null
+  (( clone_count == 2 ))
+  [[ "$(<"$HOME/.local/share/sketchybar_lua/.dotfiles-ref")" == "$mock_remote_head Lua 5.6" ]]
+)
+
+# 5. AeroSpace version mismatch deferral, restart before strict validation, and hung server detection.
+(
+  source "$1/setup.sh"
+  DOTFILES_DIR="$1"
+  process_running() { return 0; }
+  mock_client="0.21.3 abc"
+  mock_server="0.21.2 def"
+  list_ok=0
+  aero_events=()
+  aerospace() {
+    case "$1" in
+      --version)
+        printf "aerospace CLI client version: %s\nAeroSpace.app server version: %s\n" "$mock_client" "$mock_server"
+        ;;
+      list-workspaces)
+        (( list_ok ))
+        ;;
+      config)
+        printf "%s\n" "$DOTFILES_DIR/home/.config/aerospace/aerospace.toml"
+        ;;
+      reload-config)
+        aero_events+=("reload:$*")
+        ;;
+      *)
+        exit 93
+        ;;
+    esac
+  }
+  preflight_out="$(preflight_aerospace_config)"
+  [[ "$preflight_out" == *"Deferring AeroSpace validation until the upgraded server restarts"* ]]
+  if preflight_aerospace_config --no-defer >/dev/null 2>"$work/aero-mismatch.err"; then
+    exit 90
+  fi
+  [[ "$(<"$work/aero-mismatch.err")" == *"does not match running server"* ]]
+
+  relaunch_updates_server=0
+  osascript() {
+    aero_events+=("quit")
+    if (( relaunch_updates_server )); then
+      mock_server="$mock_client"
+    fi
+    list_ok=1
+  }
+  wait_for_process_exit() { aero_events+=("wait-exit"); }
+  open() { aero_events+=("open"); }
+  wait_for_aerospace() { aero_events+=("wait-ready"); }
+  SKIP_LOG_FILE="$work/aero-postlaunch.skip"
+  if restart_aerospace >/dev/null 2>&1; then
+    exit 89
+  fi
+  [[ "$(<"$work/aero-postlaunch.skip")" == "AeroSpace configuration did not pass strict validation after launch." ]]
+  SKIP_LOG_FILE=""
+
+  aero_events=()
+  list_ok=0
+  relaunch_updates_server=1
+  restart_aerospace >/dev/null
+  [[ "${aero_events[*]}" == "quit wait-exit open wait-ready reload:reload-config --dry-run --warnings-as-errors --no-gui" ]]
+
+  aero_events=()
+  restart_aerospace >/dev/null
+  [[ "${aero_events[*]}" == "reload:reload-config --dry-run --warnings-as-errors --no-gui reload:reload-config --no-gui" ]]
+
+  mock_server="Unknown. The server is not responding"
+  list_ok=0
+  if preflight_aerospace_config >/dev/null 2>"$work/aero-hung.err"; then
+    exit 92
+  fi
+  [[ "$(<"$work/aero-hung.err")" == *"AeroSpace is running, but its CLI is not responding."* ]]
+)
+
+# 6. setup_system_preferences conditional killall, mocked activateSettings, and conditional nvram/sudo.
+(
+  source "$1/setup.sh"
+  state_dir="$work/prefs"
+  mkdir -p "$state_dir"
+  mock_activate="$state_dir/activateSettings"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/activate-calls"\n' "$state_dir" >"$mock_activate"
+  chmod +x "$mock_activate"
+  printf "dock-v1\n" >"$state_dir/com.apple.dock"
+  printf "finder-v1\n" >"$state_dir/com.apple.finder"
+  printf "0\n" >"$state_dir/tsm"
+  nvram_val=$'StartupMute\t%01'
+  mutate_domains=0
+  killed=()
+  sudo_calls=()
+  osascript() { :; }
+  nvram() {
+    if [[ "$*" == "StartupMute" ]]; then
+      [[ -n "$nvram_val" ]] || return 1
+      printf "%s\n" "$nvram_val"
+      return 0
+    fi
+    exit 91
+  }
+  sudo() {
+    sudo_calls+=("$*")
+  }
+  ensure_sudo() {
+    CAN_SUDO=1
+    sudo_calls+=("ensure_sudo")
+  }
+  defaults() {
+    if [[ "$1" == export ]]; then
+      cat "$state_dir/$2"
+    elif [[ "$1" == read && "$2" == NSGlobalDomain && "$3" == TSMLanguageIndicatorEnabled ]]; then
+      cat "$state_dir/tsm"
+    elif (( mutate_domains )); then
+      if [[ "$1" == write && "$2" == com.apple.dock ]]; then
+        printf "dock-v2\n" >"$state_dir/com.apple.dock"
+      elif [[ "$1" == write && "$2" == com.apple.finder ]]; then
+        printf "finder-v2\n" >"$state_dir/com.apple.finder"
+      elif [[ "$1" == write && "$2" == NSGlobalDomain && "$3" == TSMLanguageIndicatorEnabled ]]; then
+        printf "false\n" >"$state_dir/tsm"
+      fi
+    fi
+  }
+  killall() {
+    killed+=("$1")
+  }
+
+  ! needs_startup_mute
+  setup_system_preferences "$mock_activate" >/dev/null
+  (( ${#killed[@]} == 0 && ${#sudo_calls[@]} == 0 ))
+  [[ "$(<"$state_dir/activate-calls")" == "-u" ]]
+
+  fallback_out="$(setup_system_preferences "$state_dir/missing-activateSettings")"
+  [[ "$fallback_out" == *"Key repeat defaults take effect after the next login."* ]]
+
+  mutate_domains=1
+  nvram_val=""
+  needs_startup_mute
+  setup_system_preferences "$mock_activate" >/dev/null
+  [[ "${killed[*]}" == "Dock Finder TextInputMenuAgent" ]]
+  [[ "${sudo_calls[*]}" == "ensure_sudo nvram StartupMute=%01" ]]
+  [[ "$(<"$state_dir/activate-calls")" == $'-u\n-u' ]]
+)
+'''
+    res = subprocess.run(
+        ["zsh", "-dfc", script, "hardened-helpers", str(ROOT), str(section)],
+        env=dict(os.environ, PATH=f"{mock_bin}:/usr/bin:/bin"),
+        text=True,
+        capture_output=True,
+    )
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
 
 
 def check_tap_case(
@@ -637,6 +973,7 @@ if [[ "$*" == 'list --cask' ]]; then
   exit "${FIXTURE_LIST_EXIT:-0}"
 fi
 if [[ "$*" == "bundle install --file=$FIXTURE_BREWFILE" ]]; then
+  [[ "${HOMEBREW_NO_ASK:-}" == 1 ]] || exit 94
   exit "${FIXTURE_BUNDLE_INSTALL_EXIT:-0}"
 fi
 if [[ "$*" == 'upgrade --formula' ]]; then
@@ -650,7 +987,7 @@ if [[ "$*" == 'linkage --test' ]]; then
   [[ -n "${FIXTURE_ERROR_FILE:-}" ]] && cat "$FIXTURE_ERROR_FILE" >&2
   exit "${FIXTURE_EXIT:-0}"
 fi
-[[ "$*" == 'bundle cleanup --file=fixture.Brewfile --verbose' ]] || exit 91
+[[ "$*" == 'bundle cleanup --file=fixture.Brewfile --formula --cask --tap' ]] || exit 91
 read -r unexpected && exit 92
 [[ -n "${FIXTURE_OUTPUT_FILE:-}" ]] && cat "$FIXTURE_OUTPUT_FILE"
 [[ -n "${FIXTURE_ERROR_FILE:-}" ]] && cat "$FIXTURE_ERROR_FILE" >&2
@@ -719,6 +1056,7 @@ exit "$FIXTURE_PROFILER_EXIT"
             executor.submit(check_extras_and_linkage, work, mock_bin),
             executor.submit(check_install_and_setup_helpers, work, mock_bin),
             executor.submit(check_preflight_brew_taps, work, mock_bin),
+            executor.submit(check_hardened_helpers, work, mock_bin),
         ]
         for idx, (name, content, should_pass, expected_lines, expected_err) in enumerate(tap_cases):
             futures.append(

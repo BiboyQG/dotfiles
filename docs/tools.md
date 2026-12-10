@@ -30,11 +30,11 @@ Packages are declared in [Brewfile](../Brewfile); other installers are in [setup
 | Ripgrep             | `brew`               | Fast text search (`rg`)                                                                                             |
 | Fzf                 | `brew`               | Fuzzy finder                                                                                                        |
 | Fd                  | `brew`               | Fast `find` alternative                                                                                             |
-| Jq                  | `brew`               | JSON processor                                                                                                      |
-| 7zip                | `brew`               | Archive tool (`7zz`)                                                                                                |
-| FFmpeg              | `brew`               | Media toolkit                                                                                                       |
-| ImageMagick         | `brew`               | Image processing tools                                                                                              |
-| Poppler             | `brew`               | PDF utilities (`pdfinfo`, `pdftotext`, ...)                                                                         |
+| Jq                  | `brew`               | JSON processor (Yazi previews)                                                                                      |
+| 7zip                | `brew`               | Archive tool (`7zz`) (Yazi previews)                                                                                |
+| FFmpeg              | `brew`               | Media toolkit (Yazi previews)                                                                                       |
+| ImageMagick         | `brew`               | Image processing tools (Yazi previews)                                                                              |
+| Poppler             | `brew`               | PDF utilities (`pdfinfo`, `pdftotext`, ...) (Yazi previews)                                                         |
 | Resvg               | `brew`               | SVG rasterizer (Yazi previews)                                                                                      |
 | Fontconfig          | `brew`               | Font query tools used by `check.sh --live`                                                                          |
 | Python              | `brew`               | Runtime for CLI tools and `check.sh` specs                                                                          |

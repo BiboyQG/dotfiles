@@ -1,6 +1,5 @@
 tap "felixkratz/formulae"
 tap "nikitabobko/tap"
-tap "abue-ammar/tinycast"
 tap "phibrowser/tap"
 tap "oomol-lab/tap"
 
@@ -44,7 +43,7 @@ cask "font-sketchybar-app-font"
 cask "font-sf-mono"
 cask "font-sf-pro"
 cask "nikitabobko/tap/aerospace", trusted: true
-cask "abue-ammar/tinycast/tinycast", trusted: true
+cask "tinycast"
 cask "openusage"
 cask "phibrowser/tap/phi", trusted: true
 cask "oomol-lab/tap/lockime", trusted: true

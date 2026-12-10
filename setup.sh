@@ -3,17 +3,21 @@ set -euo pipefail
 
 DOTFILES_DIR="${0:A:h}"
 source "$DOTFILES_DIR/lib/brew_bundle.zsh"
+source "$DOTFILES_DIR/lib/process_tree.zsh"
 source "$DOTFILES_DIR/lib/zinit_update.zsh"
 SKIPPED=()
 SKIP_LOG_FILE=""
 CAN_SUDO=0
+SUDO_CHECKED=0
 SUDO_KEEPALIVE_PID=""
+CLEANED_UP=0
 INSTALLER_PIDS=()
 INSTALLER_WORK_DIR=""
 APPLY_SYSTEM_DEFAULTS=1
 UPDATE_LOCKS=0
 NEEDS_XCODE_LICENSE=0
 XCODE_DEVELOPER_DIR=""
+DOTFILES_PREFLIGHTED=0
 STOW_IGNORE_REGEXES=()
 STOW_IGNORE_FULL_PATH=()
 STOW_CONFIG_CWD="/var/empty"
@@ -94,16 +98,32 @@ ensure_latest_git_checkout() {
     return 0
   fi
 
-  git -C "$destination" fetch --prune origin
+  git -C "$destination" remote set-url origin "$repository"
 
-  local branch
-  branch="$(git -C "$destination" symbolic-ref --short refs/remotes/origin/HEAD)"
+  local branch symref_output missing_head=0
+  if ! branch="$(git -C "$destination" symbolic-ref --quiet --short refs/remotes/origin/HEAD)"; then
+    missing_head=1
+    symref_output="$(git -C "$destination" ls-remote --symref origin HEAD)" || return 1
+    symref_output="${${(@f)symref_output}[1]:-}"
+    if [[ "$symref_output" != "ref: refs/heads/"*$'\tHEAD' ]]; then
+      printf "Could not resolve default branch for %s\n" "$repository" >&2
+      return 1
+    fi
+    branch="${${symref_output#ref: refs/heads/}%$'\tHEAD'}"
+  fi
   branch="${branch#origin/}"
-  git -C "$destination" checkout --quiet "$branch"
-  git -C "$destination" merge --ff-only "origin/$branch"
+  [[ -n "$branch" ]] || return 1
+  git -C "$destination" fetch --depth=1 --prune origin \
+    "+refs/heads/${branch}:refs/remotes/origin/${branch}"
+  if (( missing_head )); then
+    git -C "$destination" symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/$branch"
+  fi
+  git -C "$destination" checkout --quiet -B "$branch" "origin/$branch"
 }
 
 ensure_sudo() {
+  (( CAN_SUDO || SUDO_CHECKED )) && return 0
+  SUDO_CHECKED=1
   if sudo -n true >/dev/null 2>&1; then
     CAN_SUDO=1
   elif [[ -t 0 ]]; then
@@ -126,53 +146,20 @@ ensure_sudo() {
 }
 
 cleanup_sudo() {
-  if [[ -n "$SUDO_KEEPALIVE_PID" ]]; then
-    kill "$SUDO_KEEPALIVE_PID" >/dev/null 2>&1 || true
-  fi
-  if (( ${#INSTALLER_PIDS[@]} )); then
-    local descendants pid
-    descendants="$(
-      command ps -ax -o pid=,ppid= 2>/dev/null | command awk -v roots="${INSTALLER_PIDS[*]}" '
-        BEGIN {
-          n = split(roots, r, " ")
-          for (i = 1; i <= n; i++) if (r[i] != "") target[r[i]] = 1
-        }
-        {
-          pid = $1 + 0
-          ppid = $2 + 0
-          parent[pid] = ppid
-          pids[++count] = pid
-        }
-        END {
-          changed = 1
-          while (changed) {
-            changed = 0
-            for (i = 1; i <= count; i++) {
-              p = pids[i]
-              if (!target[p] && target[parent[p]]) {
-                target[p] = 1
-                changed = 1
-              }
-            }
-          }
-          for (i = 1; i <= count; i++) {
-            p = pids[i]
-            if (target[p]) print p
-          }
-        }
-      '
-    )" || descendants=""
-    for pid in "${INSTALLER_PIDS[@]}" ${=descendants}; do
-      kill "$pid" >/dev/null 2>&1 || true
-    done
-    for pid in "${INSTALLER_PIDS[@]}"; do
-      wait "$pid" 2>/dev/null || true
-    done
-    INSTALLER_PIDS=()
+  (( CLEANED_UP )) && return 0
+  CLEANED_UP=1
+  local -a pids_to_kill=()
+  [[ -n "$SUDO_KEEPALIVE_PID" ]] && pids_to_kill+=("$SUDO_KEEPALIVE_PID")
+  (( ${#INSTALLER_PIDS[@]} )) && pids_to_kill+=("${INSTALLER_PIDS[@]}")
+  SUDO_KEEPALIVE_PID=""
+  INSTALLER_PIDS=()
+  if (( ${#pids_to_kill[@]} )); then
+    kill_process_trees "${pids_to_kill[@]}"
   fi
   if [[ -n "$INSTALLER_WORK_DIR" ]]; then
-    command rm -rf -- "$INSTALLER_WORK_DIR"
+    local work_dir="$INSTALLER_WORK_DIR"
     INSTALLER_WORK_DIR=""
+    command rm -rf -- "$work_dir"
   fi
 }
 
@@ -316,42 +303,6 @@ manifest_lines() {
   done <"$1"
 }
 
-stow_target_directories() {
-  local manifest="$DOTFILES_DIR/stow-target-dirs.txt"
-  local line component
-  local -a lines components
-  local -A seen
-  local safe_component='^[A-Za-z0-9._ -]+$'
-
-  if [[ ! -r "$manifest" ]]; then
-    printf "Missing Stow target directory manifest: %s\n" "$manifest" >&2
-    return 1
-  fi
-
-  lines=("${(@f)$(manifest_lines "$manifest")}")
-  for line in "${lines[@]}"; do
-    [[ -n "$line" ]] || continue
-    components=("${(@s:/:)line}")
-    if [[ "$line" == /* || "$line" == */ || "$line" == *//* ]]; then
-      printf "Invalid Stow target directory: %s\n" "$line" >&2
-      return 1
-    fi
-    for component in "${components[@]}"; do
-      if [[ -z "$component" || "$component" == "." || "$component" == ".." \
-        || ! "$component" =~ $safe_component ]]; then
-        printf "Invalid Stow target directory: %s\n" "$line" >&2
-        return 1
-      fi
-    done
-    if [[ -n "${seen[$line]:-}" ]]; then
-      printf "Duplicate Stow target directory: %s\n" "$line" >&2
-      return 1
-    fi
-    seen[$line]=1
-    print -r -- "$line"
-  done
-}
-
 load_stow_ignore_patterns() {
   local manifest="$DOTFILES_DIR/home/.stow-local-ignore"
   local line regex full_path
@@ -400,23 +351,7 @@ stow_path_is_ignored() {
 }
 
 preflight_stow_manifests() {
-  local output container source
-  local -a containers
-
-  output="$(stow_target_directories)" || return 1
-  if [[ -z "$output" ]]; then
-    printf "Stow target directory manifest is empty.\n" >&2
-    return 1
-  fi
-  load_stow_ignore_patterns || return 1
-  containers=("${(@f)output}")
-  for container in "${containers[@]}"; do
-    source="$DOTFILES_DIR/home/$container"
-    if [[ ! -d "$source" || -L "$source" ]]; then
-      printf "Stow target directory is not a source directory: %s\n" "$container" >&2
-      return 1
-    fi
-  done
+  load_stow_ignore_patterns
 }
 
 preflight_stow_directory() {
@@ -435,7 +370,7 @@ preflight_stow_directory() {
 
     if [[ -d "$source" ]]; then
       if [[ -L "$target" ]]; then
-        if ! [[ -e "$target" && "${target:A}" == "${source:A}" ]]; then
+        if ! [[ "$(readlink "$target")" != /* && -e "$target" && "${target:A}" == "${source:A}" ]]; then
           printf "Stow conflict: %s is not managed by this repository.\n" "$target" >&2
           return 1
         fi
@@ -446,7 +381,7 @@ preflight_stow_directory() {
         preflight_stow_directory "$source" "$target" || return 1
       fi
     elif [[ -L "$target" ]]; then
-      if ! [[ -e "$target" && "${target:A}" == "${source:A}" ]]; then
+      if ! [[ "$(readlink "$target")" != /* && -e "$target" && "${target:A}" == "${source:A}" ]]; then
         printf "Stow conflict: %s is not managed by this repository.\n" "$target" >&2
         return 1
       fi
@@ -460,42 +395,80 @@ preflight_stow_directory() {
 preflight_stow_simulation() {
   have stow || return 0
 
-  local output container source target pattern
-  local -a containers
   local -a stow_args=(
     --dir="$DOTFILES_DIR"
     --simulate
     --restow
+    --no-folding
     --target="$HOME"
-    --ignore='^\.zprofile$'
   )
-  output="$(stow_target_directories)" || return 1
-  containers=("${(@f)output}")
-  for container in "${containers[@]}"; do
-    source="$DOTFILES_DIR/home/$container"
-    target="$HOME/$container"
-    if [[ -L "$target" && -e "$target" && "${target:A}" == "${source:A}" ]]; then
-      pattern="^${container//./\\.}(/|$)"
-      stow_args+=(--ignore="$pattern")
-    fi
-  done
+  if [[ -f "$HOME/.zprofile" && ! -L "$HOME/.zprofile" ]]; then
+    stow_args+=(--ignore='^\.zprofile$')
+  fi
 
   run_stow "${stow_args[@]}" home
 }
 
 preflight_dotfiles() {
+  DOTFILES_PREFLIGHTED=0
   log "Checking dotfile conflicts"
   preflight_stow_manifests || return 1
   preflight_zprofile || return 1
   preflight_stow_directory "$DOTFILES_DIR/home" "$HOME" || return 1
   preflight_stow_simulation || return 1
+  if have stow; then
+    DOTFILES_PREFLIGHTED=1
+  fi
+}
+
+read_aerospace_versions() {
+  client_version=""
+  server_version=""
+  local version_output line value
+
+  version_output="$(aerospace --version 2>/dev/null)" || version_output=""
+  for line in "${(@f)version_output}"; do
+    if [[ "$line" == *"CLI client version:"* ]]; then
+      value="${line#*CLI client version:}"
+      value="${value#"${value%%[![:space:]]*}"}"
+      client_version="${value%"${value##*[![:space:]]}"}"
+    elif [[ "$line" == *"server version:"* ]]; then
+      value="${line#*server version:}"
+      value="${value#"${value%%[![:space:]]*}"}"
+      value="${value%"${value##*[![:space:]]}"}"
+      [[ "$value" == Unknown* ]] || server_version="$value"
+    fi
+  done
 }
 
 preflight_aerospace_config() {
-  have aerospace || return 0
+  local allow_defer=1
+  [[ "${1:-}" == --no-defer ]] && allow_defer=0
+
+  if ! have aerospace; then
+    (( allow_defer )) && return 0
+    printf "AeroSpace CLI is not installed.\n" >&2
+    return 1
+  fi
   if ! process_running AeroSpace; then
-    info "Deferring AeroSpace validation until its server is running"
-    return 0
+    if (( allow_defer )); then
+      info "Deferring AeroSpace validation until its server is running"
+      return 0
+    fi
+    printf "AeroSpace is not running.\n" >&2
+    return 1
+  fi
+  local client_version="" server_version=""
+  read_aerospace_versions
+  if [[ -n "$client_version" && -n "$server_version" \
+    && "$client_version" != "$server_version" ]]; then
+    if (( allow_defer )); then
+      info "Deferring AeroSpace validation until the upgraded server restarts"
+      return 0
+    fi
+    printf "AeroSpace CLI (%s) does not match running server (%s).\n" \
+      "$client_version" "$server_version" >&2
+    return 1
   fi
   if ! aerospace list-workspaces --all --count >/dev/null 2>&1; then
     printf "AeroSpace is running, but its CLI is not responding.\n" >&2
@@ -528,26 +501,41 @@ preflight_setup() {
   preflight_aerospace_config || return 1
 }
 
+needs_startup_mute() {
+  [[ "$(nvram StartupMute 2>/dev/null || true)" != $'StartupMute\t%01' ]]
+}
+
 setup_system_preferences() {
   log "Applying macOS defaults"
 
   osascript -e 'tell application "System Settings" to quit' >/dev/null 2>&1 || true
 
+  local dock_before finder_before tsm_before
+  dock_before="$(defaults export com.apple.dock - 2>/dev/null || true)"
+  finder_before="$(defaults export com.apple.finder - 2>/dev/null || true)"
+  tsm_before="$(defaults read NSGlobalDomain TSMLanguageIndicatorEnabled 2>/dev/null || true)"
+
   defaults write com.apple.AppleMultitouchTrackpad Clicking -bool true
   defaults write com.apple.driver.AppleBluetoothMultitouch.trackpad Clicking -bool true
   defaults -currentHost write NSGlobalDomain com.apple.mouse.tapBehavior -int 1
   defaults write com.apple.AppleMultitouchTrackpad TrackpadThreeFingerDrag -bool true
-  defaults write com.apple.LaunchServices LSQuarantine -bool false
+  defaults write com.apple.driver.AppleBluetoothMultitouch.trackpad TrackpadThreeFingerDrag -bool true
+  defaults -currentHost write NSGlobalDomain com.apple.trackpad.threeFingerDragGesture -int 1
   defaults write NSGlobalDomain NSAutomaticCapitalizationEnabled -bool false
   defaults write NSGlobalDomain NSAutomaticDashSubstitutionEnabled -bool false
   defaults write NSGlobalDomain NSAutomaticPeriodSubstitutionEnabled -bool false
   defaults write NSGlobalDomain NSAutomaticQuoteSubstitutionEnabled -bool false
   defaults write NSGlobalDomain NSAutomaticSpellingCorrectionEnabled -bool false
+  defaults write NSGlobalDomain ApplePressAndHoldEnabled -bool false
   defaults write NSGlobalDomain KeyRepeat -int 1
   defaults write NSGlobalDomain InitialKeyRepeat -int 20
   defaults write NSGlobalDomain AppleShowAllExtensions -bool true
   defaults write NSGlobalDomain com.apple.springing.enabled -bool true
   defaults write NSGlobalDomain com.apple.springing.delay -float 0
+  defaults write NSGlobalDomain _HIHideMenuBar -bool true
+  defaults write NSGlobalDomain NSWindowShouldDragOnGesture -bool true
+  defaults write com.apple.WindowManager EnableStandardClickToShowDesktop -bool false
+  defaults write com.apple.WindowManager EnableTiledWindowMargins -bool false
   defaults write com.apple.finder ShowStatusBar -bool true
   defaults write com.apple.finder ShowPathbar -bool true
   defaults write com.apple.finder _FXShowPosixPathInTitle -bool true
@@ -555,29 +543,39 @@ setup_system_preferences() {
   defaults write com.apple.finder FXDefaultSearchScope -string "SCcf"
   defaults write com.apple.finder FXEnableExtensionChangeWarning -bool false
   defaults write com.apple.desktopservices DSDontWriteNetworkStores -bool true
-  defaults write com.apple.desktopservices DSDontWriteUSBStores -bool true
-  defaults write com.apple.frameworks.diskimages skip-verify -bool true
-  defaults write com.apple.frameworks.diskimages skip-verify-locked -bool true
-  defaults write com.apple.frameworks.diskimages skip-verify-remote -bool true
-  defaults write com.apple.frameworks.diskimages auto-open-ro-root -bool true
-  defaults write com.apple.frameworks.diskimages auto-open-rw-root -bool true
   defaults write com.apple.finder FXPreferredViewStyle -string "Nlsv"
   defaults write com.apple.finder WarnOnEmptyTrash -bool false
   defaults write com.apple.dock autohide -bool true
   defaults write com.apple.dock "autohide-delay" -float "0"
+  defaults write com.apple.dock mru-spaces -bool false
+  defaults write com.apple.dock expose-group-apps -bool true
   # The input-source indicator beside the cursor blocks the focused app's
   # main thread for about 0.5 s on every input-source change, which stalls
   # AeroSpace's Accessibility calls while LockIME switches.
   defaults write NSGlobalDomain TSMLanguageIndicatorEnabled -bool false
 
-  local consumer
-  for consumer in Dock Finder; do
-    killall "$consumer" >/dev/null 2>&1 || true
-  done
-  info "Key repeat defaults take effect after the next login."
+  local activate_settings="${1:-/System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings}"
+  if [[ -x "$activate_settings" ]]; then
+    "$activate_settings" -u >/dev/null 2>&1 || true
+  else
+    info "Key repeat defaults take effect after the next login."
+  fi
 
-  if ! sudo_run nvram StartupMute=%01; then
-    skip "Could not set the startup mute NVRAM value on this Mac."
+  if [[ "$(defaults export com.apple.dock - 2>/dev/null || true)" != "$dock_before" ]]; then
+    killall Dock >/dev/null 2>&1 || true
+  fi
+  if [[ "$(defaults export com.apple.finder - 2>/dev/null || true)" != "$finder_before" ]]; then
+    killall Finder >/dev/null 2>&1 || true
+  fi
+  if [[ "$(defaults read NSGlobalDomain TSMLanguageIndicatorEnabled 2>/dev/null || true)" != "$tsm_before" ]]; then
+    killall TextInputMenuAgent >/dev/null 2>&1 || true
+  fi
+
+  if needs_startup_mute; then
+    (( CAN_SUDO )) || ensure_sudo
+    if ! sudo_run nvram StartupMute=%01; then
+      skip "Could not set the startup mute NVRAM value on this Mac."
+    fi
   fi
 }
 
@@ -619,7 +617,8 @@ install_brew_packages() {
 
   local bundle_cask_skip
   bundle_cask_skip="$(brew_bundle_cask_skip)"
-  HOMEBREW_BUNDLE_CASK_SKIP="$bundle_cask_skip" brew bundle install --file="$DOTFILES_DIR/Brewfile"
+  HOMEBREW_NO_ASK=1 HOMEBREW_BUNDLE_CASK_SKIP="$bundle_cask_skip" \
+    brew bundle install --file="$DOTFILES_DIR/Brewfile"
   # `brew bundle install` skips up-to-date Brewfile formulae without upgrading
   # their non-Brewfile dependencies, which can leave older transitive formulae
   # linked against a dylib SONAME that another upgrade just replaced.
@@ -631,7 +630,10 @@ install_brew_packages() {
 link_dotfiles() {
   log "Linking dotfiles with Stow"
 
-  preflight_dotfiles || return 1
+  if (( ! DOTFILES_PREFLIGHTED )); then
+    preflight_dotfiles || return 1
+  fi
+  DOTFILES_PREFLIGHTED=0
 
   if [[ -f "$HOME/.zprofile" && ! -L "$HOME/.zprofile" ]]; then
     if cmp -s "$DOTFILES_DIR/home/.zprofile" "$HOME/.zprofile"; then
@@ -642,20 +644,9 @@ link_dotfiles() {
     fi
   fi
 
-  local output container
-  local -a containers
-  output="$(stow_target_directories)" || return 1
-  containers=("${(@f)output}")
-  for container in "${containers[@]}"; do
-    if [[ -L "$HOME/$container" ]]; then
-      rm "$HOME/$container"
-    fi
-    mkdir -p "$HOME/$container"
-  done
-
   # Stow plans every operation first and aborts on a conflict before
   # changing anything, so no separate --simulate pass is needed.
-  if ! run_stow --dir="$DOTFILES_DIR" --restow --target="$HOME" home; then
+  if ! run_stow --dir="$DOTFILES_DIR" --restow --no-folding --target="$HOME" home; then
     printf "Stow found conflicting files. Back them up or remove them, then rerun setup.\n" >&2
     exit 1
   fi
@@ -683,6 +674,9 @@ install_claude_cli() {
 }
 
 install_codex_cli() {
+  # `codex update` downloads and evaluates chatgpt.com/codex/install.sh under
+  # the caller's real HOME without CODEX_INSTALL_DIR, so always run install.sh
+  # inside a disposable HOME to keep dotfile symlinks untouched.
   log "Installing latest Codex CLI with the standalone installer"
   local install_dir="$HOME/.local/bin"
   local codex_home="$HOME/.codex"
@@ -804,7 +798,7 @@ install_yazi_flavor() {
 }
 
 install_kitty() {
-  local app_dir="/Applications/kitty.app"
+  local app_dir="${1:-/Applications/kitty.app}"
   local kitty_bin="$app_dir/Contents/MacOS/kitty"
   local installed_version latest_version=""
 
@@ -818,14 +812,16 @@ install_kitty() {
   fi
   if [[ -n "$installed_version" && "$installed_version" == "$latest_version" ]]; then
     log "kitty $installed_version is already the latest release"
+  elif [[ -n "$installed_version" && -z "$latest_version" ]]; then
+    skip "Could not check the latest kitty release; keeping kitty $installed_version."
   else
     log "Installing latest kitty with the official installer"
     curl -fsSL https://sw.kovidgoyal.net/kitty/installer.sh | sh /dev/stdin launch=n
   fi
 
   mkdir -p "$HOME/.local/bin"
-  ln -sf "$kitty_bin" "$HOME/.local/bin/kitty"
-  ln -sf "$app_dir/Contents/MacOS/kitten" "$HOME/.local/bin/kitten"
+  ln -sfn "$kitty_bin" "$HOME/.local/bin/kitty"
+  ln -sfn "$app_dir/Contents/MacOS/kitten" "$HOME/.local/bin/kitten"
 }
 
 install_zed_cli() {
@@ -847,7 +843,7 @@ install_zed_cli() {
 
   if [[ -x "$app_zed" ]]; then
     mkdir -p "$HOME/.local/bin"
-    ln -sf "$app_zed" "$local_zed"
+    ln -sfn "$app_zed" "$local_zed"
     "$local_zed" --version
     return 0
   fi
@@ -888,14 +884,21 @@ install_sketchybar_assets() {
   local sbarlua_repository="https://github.com/FelixKratz/SbarLua.git"
   local sbarlua_dir="$HOME/.local/share/sketchybar_lua"
   local sbarlua_stamp="$sbarlua_dir/.dotfiles-ref"
-  local tmp_dir latest_commit installed_commit build_status=0
+  local tmp_dir latest_commit installed_commit lua_version build_status=0
+
+  lua_version="$(lua -e 'io.write(_VERSION)')"
+  [[ -n "$lua_version" ]] || return 1
 
   # One ls-remote request tells whether the stamped build is still current;
   # the clone below only happens when it is not.
   latest_commit="$(git ls-remote "$sbarlua_repository" HEAD)"
   latest_commit="${latest_commit%%$'\t'*}"
+  if [[ -z "$latest_commit" ]]; then
+    printf "Could not resolve the latest SbarLua commit.\n" >&2
+    return 1
+  fi
   if [[ -f "$sbarlua_dir/sketchybar.so" && -r "$sbarlua_stamp" \
-    && "$(<"$sbarlua_stamp")" == "$latest_commit" ]]; then
+    && "$(<"$sbarlua_stamp")" == "$latest_commit $lua_version" ]]; then
     info "SbarLua already installed"
     return 0
   fi
@@ -911,7 +914,8 @@ install_sketchybar_assets() {
   } || build_status=$?
   rm -rf -- "$tmp_dir"
   (( build_status == 0 )) || return "$build_status"
-  printf "%s\n" "$installed_commit" >"$sbarlua_stamp"
+  mkdir -p "$sbarlua_dir"
+  printf "%s %s\n" "$installed_commit" "$lua_version" >"$sbarlua_stamp"
 }
 
 install_tmux_plugins() {
@@ -990,19 +994,15 @@ wait_for_aerospace() {
 
 restart_aerospace() {
   if process_running AeroSpace; then
-    if ! preflight_aerospace_config; then
-      skip "AeroSpace configuration did not pass strict validation."
-      return 1
-    fi
     # Quitting AeroSpace drops every window's workspace assignment, so reload
     # in place unless the binary changed under the running server.
-    local version_output line client_version="" server_version=""
-    version_output="$(aerospace --version 2>/dev/null)" || version_output=""
-    for line in "${(@f)version_output}"; do
-      [[ "$line" == *"CLI client version:"* ]] && client_version="${${=line}[-1]:-}"
-      [[ "$line" == *"server version:"* ]] && server_version="${${=line}[-1]:-}"
-    done
+    local client_version="" server_version=""
+    read_aerospace_versions
     if [[ -n "$client_version" && "$client_version" == "$server_version" ]]; then
+      if ! preflight_aerospace_config --no-defer; then
+        skip "AeroSpace configuration did not pass strict validation."
+        return 1
+      fi
       if ! aerospace reload-config --no-gui; then
         skip "Could not reload AeroSpace config."
         return 1
@@ -1030,7 +1030,7 @@ restart_aerospace() {
   fi
   # The fresh launch already loaded the config; only the deferred strict
   # validation is still outstanding.
-  if ! preflight_aerospace_config; then
+  if ! preflight_aerospace_config --no-defer; then
     skip "AeroSpace configuration did not pass strict validation after launch."
     return 1
   fi
@@ -1163,6 +1163,7 @@ run_parallel_installers() {
   for step in "${steps[@]}"; do
     index=$(( index + 1 ))
     (
+      export TMPDIR="$INSTALLER_WORK_DIR"
       SKIP_LOG_FILE="$INSTALLER_WORK_DIR/$index.skip"
       "$step"
     ) >"$INSTALLER_WORK_DIR/$index.log" 2>&1 &
@@ -1193,7 +1194,7 @@ run_parallel_installers() {
 main() {
   parse_args "$@"
   preflight_setup
-  if (( APPLY_SYSTEM_DEFAULTS )); then
+  if (( APPLY_SYSTEM_DEFAULTS )) && needs_startup_mute; then
     ensure_sudo
   fi
   accept_xcode_license
