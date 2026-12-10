@@ -82,11 +82,19 @@ brew_bundle_report_extras() {
 
   # Exit 1 also covers failures before the dry-run report is complete. Only
   # accept the completed report, including Homebrew's final action notice.
-  if (( exit_code == 1 )) \
-    && grep -Eq '^Would (uninstall .+|untap):$' <<<"$output" \
-    && grep -Fxq 'Run `brew bundle cleanup --force` to make these changes.' <<<"$output" \
-    && ! grep -Eq '^(Error:|fatal:)' <<<"$output"; then
-    return 0
+  if (( exit_code == 1 )); then
+    local line has_heading=0 has_notice=0 has_error=0
+    for line in "${(@f)output}"; do
+      if [[ "$line" == "Would untap:" || "$line" == "Would uninstall "?*":" ]]; then
+        has_heading=1
+      elif [[ "$line" == 'Run `brew bundle cleanup --force` to make these changes.' ]]; then
+        has_notice=1
+      elif [[ "$line" == (Error:|fatal:)* ]]; then
+        has_error=1
+        break
+      fi
+    done
+    (( has_heading && has_notice && ! has_error )) && return 0
   fi
   printf 'WARN: Optional Homebrew cleanup audit did not complete (exit %s).\n' "$exit_code" >&2
   return "$exit_code"

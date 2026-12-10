@@ -13,6 +13,7 @@ INSTALLER_WORK_DIR=""
 APPLY_SYSTEM_DEFAULTS=1
 UPDATE_LOCKS=0
 NEEDS_XCODE_LICENSE=0
+XCODE_DEVELOPER_DIR=""
 STOW_IGNORE_REGEXES=()
 STOW_IGNORE_FULL_PATH=()
 STOW_CONFIG_CWD="/var/empty"
@@ -191,7 +192,8 @@ sudo_run() {
 require_command_line_tools() {
   log "Checking Xcode Command Line Tools"
 
-  if ! xcode-select -p >/dev/null 2>&1; then
+  if ! XCODE_DEVELOPER_DIR="$(xcode-select -p 2>/dev/null)" \
+    || [[ -z "$XCODE_DEVELOPER_DIR" ]]; then
     printf "Xcode Command Line Tools are missing. Run: xcode-select --install\n" >&2
     exit 1
   fi
@@ -211,7 +213,11 @@ require_supported_platform() {
 
 preflight_xcode_license() {
   NEEDS_XCODE_LICENSE=0
-  if [[ "$(xcode-select -p)" != /Library/Developer/CommandLineTools ]] \
+  local developer_dir="${XCODE_DEVELOPER_DIR:-}"
+  if [[ -z "$developer_dir" ]]; then
+    developer_dir="$(xcode-select -p 2>/dev/null || true)"
+  fi
+  if [[ -n "$developer_dir" && "$developer_dir" != /Library/Developer/CommandLineTools ]] \
     && ! xcodebuild -license check >/dev/null 2>&1; then
     NEEDS_XCODE_LICENSE=1
   fi
@@ -260,6 +266,8 @@ preflight_existing_git_checkouts() {
   log "Checking existing dependency checkouts"
   preflight_github_checkout "zdharma-continuum/zinit" \
     "${XDG_DATA_HOME:-$HOME/.local/share}/zinit/zinit.git" || return 1
+  preflight_github_checkout "catppuccin/tmux" \
+    "$HOME/.tmux/plugins/tmux" || return 1
 }
 
 declared_brew_taps() {
@@ -391,38 +399,8 @@ stow_path_is_ignored() {
   return 1
 }
 
-preflight_folded_container_payload() {
-  local source="$1"
-  local output entry relative container deepest first
-  local -a containers
-
-  output="$(stow_target_directories)" || return 1
-  containers=("${(@f)output}")
-  # After the migration Stow links each entry directly below a manifest
-  # directory and folds deeper directories, so an ignored entry at that level
-  # strands its whole subtree while anything below a linked directory stays
-  # reachable. Finder's .DS_Store is not data worth blocking on.
-  for entry in "$source"/**/*(DN); do
-    relative="${entry#$DOTFILES_DIR/home/}"
-    [[ "${relative:t}" == .DS_Store ]] && continue
-    deepest=""
-    for container in "${containers[@]}"; do
-      [[ "$relative" == "$container"/* ]] || continue
-      (( ${#container} > ${#deepest} )) && deepest="$container"
-    done
-    first="${relative#$deepest/}"
-    first="${first%%/*}"
-    first="$deepest/$first"
-    if stow_path_is_ignored "$first"; then
-      printf "Ignored machine-local data would be stranded by Stow migration: %s\n" \
-        "$entry" >&2
-      return 1
-    fi
-  done
-}
-
 preflight_stow_manifests() {
-  local output container source target resolved
+  local output container source
   local -a containers
 
   output="$(stow_target_directories)" || return 1
@@ -434,16 +412,9 @@ preflight_stow_manifests() {
   containers=("${(@f)output}")
   for container in "${containers[@]}"; do
     source="$DOTFILES_DIR/home/$container"
-    target="$HOME/$container"
     if [[ ! -d "$source" || -L "$source" ]]; then
       printf "Stow target directory is not a source directory: %s\n" "$container" >&2
       return 1
-    fi
-    if [[ -L "$target" ]]; then
-      resolved="$(realpath "$target" 2>/dev/null || true)"
-      if [[ "$resolved" == "$source" ]]; then
-        preflight_folded_container_payload "$source" || return 1
-      fi
     fi
   done
 }
@@ -451,7 +422,7 @@ preflight_stow_manifests() {
 preflight_stow_directory() {
   local source_dir="$1"
   local target_dir="$2"
-  local source target resolved
+  local source target
 
   for source in "$source_dir"/*(DN); do
     stow_path_is_ignored "${source#$DOTFILES_DIR/home/}" && continue
@@ -464,8 +435,7 @@ preflight_stow_directory() {
 
     if [[ -d "$source" ]]; then
       if [[ -L "$target" ]]; then
-        resolved="$(realpath "$target" 2>/dev/null || true)"
-        if [[ "$resolved" != "$source" ]]; then
+        if ! [[ -e "$target" && "${target:A}" == "${source:A}" ]]; then
           printf "Stow conflict: %s is not managed by this repository.\n" "$target" >&2
           return 1
         fi
@@ -476,8 +446,7 @@ preflight_stow_directory() {
         preflight_stow_directory "$source" "$target" || return 1
       fi
     elif [[ -L "$target" ]]; then
-      resolved="$(realpath "$target" 2>/dev/null || true)"
-      if [[ "$resolved" != "$source" ]]; then
+      if ! [[ -e "$target" && "${target:A}" == "${source:A}" ]]; then
         printf "Stow conflict: %s is not managed by this repository.\n" "$target" >&2
         return 1
       fi
@@ -491,7 +460,7 @@ preflight_stow_directory() {
 preflight_stow_simulation() {
   have stow || return 0
 
-  local output container resolved pattern
+  local output container source target pattern
   local -a containers
   local -a stow_args=(
     --dir="$DOTFILES_DIR"
@@ -503,12 +472,11 @@ preflight_stow_simulation() {
   output="$(stow_target_directories)" || return 1
   containers=("${(@f)output}")
   for container in "${containers[@]}"; do
-    if [[ -L "$HOME/$container" ]]; then
-      resolved="$(realpath "$HOME/$container" 2>/dev/null || true)"
-      if [[ "$resolved" == "$DOTFILES_DIR/home/$container" ]]; then
-        pattern="^${container//./\\.}(/|$)"
-        stow_args+=(--ignore="$pattern")
-      fi
+    source="$DOTFILES_DIR/home/$container"
+    target="$HOME/$container"
+    if [[ -L "$target" && -e "$target" && "${target:A}" == "${source:A}" ]]; then
+      pattern="^${container//./\\.}(/|$)"
+      stow_args+=(--ignore="$pattern")
     fi
   done
 
@@ -550,54 +518,6 @@ preflight_aerospace_config() {
   aerospace reload-config --dry-run --warnings-as-errors --no-gui
 }
 
-tmux_plugin_repositories() {
-  local manifest="$DOTFILES_DIR/home/.config/tmux/plugins.conf"
-  local line repository
-  local -a lines
-
-  if [[ ! -r "$manifest" ]]; then
-    printf "Missing tmux plugin manifest: %s\n" "$manifest" >&2
-    return 1
-  fi
-
-  lines=("${(@f)$(manifest_lines "$manifest")}")
-  for line in "${lines[@]}"; do
-    [[ -n "$line" ]] || continue
-    if [[ ! "$line" =~ "^set -g @plugin '([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)'\$" ]]; then
-      printf "Invalid tmux plugin manifest line: %s\n" "$line" >&2
-      return 1
-    fi
-    repository="${match[1]}"
-    print -r -- "$repository"
-  done
-}
-
-preflight_tmux_plugins() {
-  log "Checking tmux plugin manifest"
-
-  local output repository plugin
-  local -a repositories
-  local -A seen_plugins
-  output="$(tmux_plugin_repositories)" || return 1
-  repositories=("${(@f)output}")
-  repositories=("${(@)repositories:#}")
-  if (( ! ${#repositories[@]} )); then
-    printf "The tmux plugin manifest is empty.\n" >&2
-    return 1
-  fi
-
-  for repository in "${repositories[@]}"; do
-    plugin="${repository##*/}"
-    if [[ -n "${seen_plugins[$plugin]:-}" ]]; then
-      printf "Duplicate tmux plugin directory in manifest: %s\n" "$plugin" >&2
-      return 1
-    fi
-    seen_plugins[$plugin]=1
-
-    preflight_github_checkout "$repository" "$HOME/.tmux/plugins/$plugin" || return 1
-  done
-}
-
 preflight_setup() {
   require_supported_platform
   require_command_line_tools
@@ -605,7 +525,6 @@ preflight_setup() {
   preflight_brew_taps || return 1
   preflight_existing_git_checkouts || return 1
   preflight_dotfiles || return 1
-  preflight_tmux_plugins || return 1
   preflight_aerospace_config || return 1
 }
 
@@ -685,7 +604,14 @@ install_homebrew() {
     exit 1
   fi
 
-  eval "$(/opt/homebrew/bin/brew shellenv)"
+  export HOMEBREW_PREFIX=/opt/homebrew
+  export HOMEBREW_CELLAR=/opt/homebrew/Cellar
+  export HOMEBREW_REPOSITORY=/opt/homebrew
+  typeset -gU path PATH
+  typeset -gTU INFOPATH infopath
+  path=(/opt/homebrew/bin /opt/homebrew/sbin $path)
+  infopath=(/opt/homebrew/share/info $infopath)
+  export PATH INFOPATH
 }
 
 install_brew_packages() {
@@ -734,22 +660,6 @@ link_dotfiles() {
     exit 1
   fi
 
-  local legacy_agents_dir="$HOME/Library/LaunchAgents"
-  if [[ -L "$legacy_agents_dir" \
-    && "$(readlink "$legacy_agents_dir")" == (|*/)home/Library/LaunchAgents ]]; then
-    launchctl bootout "gui/$(id -u)/com.biboy.openusage" 2>/dev/null || true
-    rm -- "$legacy_agents_dir"
-    mkdir -p "$legacy_agents_dir"
-  fi
-  local legacy_plist="$legacy_agents_dir/com.biboy.openusage.plist"
-  if [[ -L "$legacy_plist" \
-    && "$(readlink "$legacy_plist")" == (|*/)home/Library/LaunchAgents/com.biboy.openusage.plist ]]; then
-    launchctl bootout "gui/$(id -u)/com.biboy.openusage" 2>/dev/null \
-      || launchctl bootout "gui/$(id -u)" "$legacy_plist" 2>/dev/null \
-      || true
-    rm -- "$legacy_plist"
-  fi
-
   # Git reads the tracked ~/.config/git/config first and writes
   # `git config --global` (and gh auth setup-git) into ~/.gitconfig whenever
   # that file exists, so keeping an untracked one keeps tool-written
@@ -774,10 +684,20 @@ install_claude_cli() {
 
 install_codex_cli() {
   log "Installing latest Codex CLI with the standalone installer"
-  curl -fsSL https://chatgpt.com/codex/install.sh \
-    | PATH="$HOME/.local/bin:$PATH" CODEX_NON_INTERACTIVE=1 \
-      CODEX_INSTALL_DIR="$HOME/.local/bin" /bin/sh -s -- --release latest
-  "$HOME/.local/bin/codex" --version
+  local install_dir="$HOME/.local/bin"
+  local codex_home="$HOME/.codex"
+  local installer_home
+  local install_status=0
+  installer_home="$(mktemp -d)"
+  {
+    curl -fsSL https://chatgpt.com/codex/install.sh \
+      | HOME="$installer_home" PATH="$install_dir:$PATH" \
+        CODEX_NON_INTERACTIVE=1 CODEX_HOME="$codex_home" \
+        CODEX_INSTALL_DIR="$install_dir" /bin/sh -s -- --release latest
+  } || install_status=$?
+  rm -rf -- "$installer_home"
+  (( install_status == 0 )) || return "$install_status"
+  "$install_dir/codex" --version
 }
 
 install_agy_cli() {
@@ -809,13 +729,16 @@ install_zinit() {
 
   local zinit_dir="${XDG_DATA_HOME:-$HOME/.local/share}/zinit/zinit.git"
   ensure_latest_git_checkout https://github.com/zdharma-continuum/zinit.git "$zinit_dir"
-  rm -f -- "$zinit_dir/zinit.zsh.zwc"
-  zsh -fc 'zcompile -U "$1"' zsh "$zinit_dir/zinit.zsh"
+  if ! [[ "$zinit_dir/zinit.zsh.zwc" -nt "$zinit_dir/zinit.zsh" ]]; then
+    rm -f -- "$zinit_dir/zinit.zsh.zwc"
+    zcompile -U "$zinit_dir/zinit.zsh"
+  fi
 }
 
 install_zsh_plugins() {
   log "Installing latest zsh plugins"
-  local zinit_dir="${XDG_DATA_HOME:-$HOME/.local/share}/zinit/zinit.git"
+  local data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
+  local zinit_dir="$data_dir/zinit/zinit.git"
   local state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles"
   local update_log="$state_dir/zinit-update.log"
   local exit_code=0
@@ -824,16 +747,50 @@ install_zsh_plugins() {
   # stale upstream would otherwise fail the update), and retain diagnostics
   # even if zinit exits the child shell before returning to us.
   # `@zinit-scheduler burst` loads the deferred snippets so --clean keeps them.
-  zsh -c 'source "$HOME/.zshrc"; ZINIT[ZCOMPDUMP_PATH]="$HOME/.zcompdump-${ZSH_VERSION}"; @zinit-scheduler burst; zinit delete --clean --yes; zinit update --all --no-pager' </dev/null \
+  zsh -c 'source "$HOME/.zshrc"; @zinit-scheduler burst; zinit delete --clean --yes; zinit update --all --no-pager' </dev/null \
     >"$update_log" 2>&1 || exit_code=$?
   cat "$update_log"
   if ! zinit_update_succeeded "$update_log" "$exit_code" \
-    || ! verify_zinit_checkouts "${XDG_DATA_HOME:-$HOME/.local/share}/zinit/plugins" "$update_log"; then
+    || ! verify_zinit_checkouts "$data_dir/zinit/plugins" "$update_log"; then
     printf "Zinit update failed verification; see %s\n" "$update_log" >&2
     return 1
   fi
-  zsh -fc 'source "$1"; zinit cclear && zinit creinstall -q zsh-users/zsh-completions && rm -f -- "$HOME"/.zcompdump*(N)' \
-    zsh "$zinit_dir/zinit.zsh" </dev/null
+  zsh -fc '
+    typeset -U fpath FPATH
+    fpath=(/opt/homebrew/share/zsh/site-functions $fpath)
+    if [[ -d "$HOME/.docker/completions" ]]; then
+      fpath=("$HOME/.docker/completions" $fpath)
+    fi
+    source "$1" || exit 1
+    zinit cclear || exit 1
+    zinit creinstall -q zsh-users/zsh-completions || exit 1
+    set -euo pipefail
+    dump_dir="${ZDOTDIR:-$HOME}"
+    [[ -d "$dump_dir" ]] || mkdir -p "$dump_dir"
+    dump="$dump_dir/.zcompdump-${ZSH_VERSION}"
+    rm -f -- "$dump_dir"/.zcompdump*(N)
+    autoload -Uz compinit
+    compinit -d "$dump"
+    if zcompile -U "$dump.$$.zwc" "$dump" && mv -f -- "$dump.$$.zwc" "$dump.zwc"; then
+      :
+    else
+      rm -f -- "$dump.$$.zwc"
+      exit 1
+    fi
+  ' zsh "$zinit_dir/zinit.zsh" </dev/null
+
+  local highlighter
+  for highlighter in "$data_dir"/zinit/plugins/zsh-users---zsh-syntax-highlighting/highlighters/*/*.zsh(N); do
+    if ! [[ "$highlighter.zwc" -nt "$highlighter" ]]; then
+      if zcompile -U "$highlighter.$$.zwc" "$highlighter" \
+        && mv -f -- "$highlighter.$$.zwc" "$highlighter.zwc"; then
+        :
+      else
+        rm -f -- "$highlighter.$$.zwc"
+        return 1
+      fi
+    fi
+  done
 }
 
 install_yazi_flavor() {
@@ -874,11 +831,28 @@ install_kitty() {
 install_zed_cli() {
   log "Linking Zed CLI"
 
+  local brew_zed="${1:-/opt/homebrew/bin/zed}"
+  local app_zed="${2:-/Applications/Zed.app/Contents/MacOS/cli}"
+  local local_zed="$HOME/.local/bin/zed"
+
   # The Homebrew cask links /opt/homebrew/bin/zed, while a hand-installed
   # /Applications/Zed.app stays on the skip list and needs its own link.
-  mkdir -p "$HOME/.local/bin"
-  ln -sf "/Applications/Zed.app/Contents/MacOS/cli" "$HOME/.local/bin/zed"
-  "$HOME/.local/bin/zed" --version
+  if [[ -x "$brew_zed" ]]; then
+    if [[ -L "$local_zed" && "$(readlink "$local_zed")" == "$app_zed" ]]; then
+      rm -- "$local_zed"
+    fi
+    "$brew_zed" --version
+    return 0
+  fi
+
+  if [[ -x "$app_zed" ]]; then
+    mkdir -p "$HOME/.local/bin"
+    ln -sf "$app_zed" "$local_zed"
+    "$local_zed" --version
+    return 0
+  fi
+
+  skip "Zed.app is not installed; skipped ~/.local/bin/zed"
 }
 
 install_sketchybar_helpers() {
@@ -941,26 +915,15 @@ install_sketchybar_assets() {
 }
 
 install_tmux_plugins() {
-  log "Installing latest tmux plugins"
+  log "Installing latest Catppuccin tmux plugin"
 
-  local output repository plugin plugin_dir
-  local -a repositories
-  local -A declared_plugins
-  output="$(tmux_plugin_repositories)" || return 1
-  repositories=("${(@f)output}")
-  repositories=("${(@)repositories:#}")
-
+  local entry
   mkdir -p "$HOME/.tmux/plugins"
-  for repository in "${repositories[@]}"; do
-    plugin="${repository##*/}"
-    declared_plugins[$plugin]=1
-    ensure_latest_git_checkout "https://github.com/$repository.git" \
-      "$HOME/.tmux/plugins/$plugin"
-  done
+  ensure_latest_git_checkout https://github.com/catppuccin/tmux.git \
+    "$HOME/.tmux/plugins/tmux"
 
-  # plugins.conf is the manifest; remove checkouts it no longer declares.
-  for plugin_dir in "$HOME/.tmux/plugins"/*(N/); do
-    (( ${+declared_plugins[${plugin_dir:t}]} )) || rm -rf -- "$plugin_dir"
+  for entry in "$HOME/.tmux/plugins"/*(DN); do
+    [[ "${entry:t}" == "tmux" ]] || rm -rf -- "$entry"
   done
 }
 
@@ -996,7 +959,7 @@ restart_lockime() {
   fi
 
   local rules_hex
-  rules_hex="$(xxd -p "$DOTFILES_DIR/home/.config/lockime/rules.json" | tr -d '\n')"
+  rules_hex="$(xxd -p -c 0 "$DOTFILES_DIR/home/.config/lockime/rules.json")"
   if [[ -z "$rules_hex" ]]; then
     skip "Could not read the LockIME rules."
     return 1
@@ -1033,10 +996,12 @@ restart_aerospace() {
     fi
     # Quitting AeroSpace drops every window's workspace assignment, so reload
     # in place unless the binary changed under the running server.
-    local version_output client_version server_version
+    local version_output line client_version="" server_version=""
     version_output="$(aerospace --version 2>/dev/null)" || version_output=""
-    client_version="$(printf '%s\n' "$version_output" | awk '/CLI client version:/ { print $NF }')"
-    server_version="$(printf '%s\n' "$version_output" | awk '/server version:/ { print $NF }')"
+    for line in "${(@f)version_output}"; do
+      [[ "$line" == *"CLI client version:"* ]] && client_version="${${=line}[-1]:-}"
+      [[ "$line" == *"server version:"* ]] && server_version="${${=line}[-1]:-}"
+    done
     if [[ -n "$client_version" && "$client_version" == "$server_version" ]]; then
       if ! aerospace reload-config --no-gui; then
         skip "Could not reload AeroSpace config."
@@ -1091,14 +1056,52 @@ restart_sketchybar() {
 restart_services() {
   log "Restarting LockIME, AeroSpace, and SketchyBar"
 
+  INSTALLER_WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-services.XXXXXX")"
+  local lockime_out="$INSTALLER_WORK_DIR/lockime.out"
+  local lockime_err="$INSTALLER_WORK_DIR/lockime.err"
+  local lockime_skip="$INSTALLER_WORK_DIR/lockime.skip"
+  local prior_skipped=${#SKIPPED[@]}
+
+  (
+    SKIP_LOG_FILE="$lockime_skip"
+    restart_lockime
+  ) >"$lockime_out" 2>"$lockime_err" &
+  local lockime_pid="$!"
+  INSTALLER_PIDS=("$lockime_pid")
+
   local failed=0
-  restart_lockime || failed=1
   if restart_aerospace; then
     restart_sketchybar || failed=1
   else
     failed=1
     skip "AeroSpace is not ready; SketchyBar was not restarted."
   fi
+
+  local lockime_status=0
+  wait "$lockime_pid" || lockime_status=$?
+  INSTALLER_PIDS=()
+  (( lockime_status == 0 )) || failed=1
+
+  [[ -s "$lockime_out" ]] && cat "$lockime_out"
+  [[ -s "$lockime_err" ]] && cat "$lockime_err" >&2
+  if [[ -s "$lockime_skip" ]]; then
+    local skipped_item
+    local -a lockime_skipped=()
+    while IFS= read -r skipped_item || [[ -n "$skipped_item" ]]; do
+      lockime_skipped+=("$skipped_item")
+      if [[ -n "$SKIP_LOG_FILE" ]]; then
+        print -r -- "$skipped_item" >>"$SKIP_LOG_FILE"
+      fi
+    done <"$lockime_skip"
+    SKIPPED=(
+      "${SKIPPED[@]:0:$prior_skipped}"
+      "${lockime_skipped[@]}"
+      "${SKIPPED[@]:$prior_skipped}"
+    )
+  fi
+
+  command rm -rf -- "$INSTALLER_WORK_DIR"
+  INSTALLER_WORK_DIR=""
 
   if (( failed )); then
     printf "One or more required services failed postflight checks.\n" >&2

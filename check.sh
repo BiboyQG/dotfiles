@@ -48,7 +48,7 @@ TEMP_GIT_OBJECTS="$CHECK_WORK_DIR/git-objects"
 REAL_GIT_INDEX_SNAPSHOT="$CHECK_WORK_DIR/real-git-index"
 TMUX_SOCKET="$CHECK_WORK_DIR/tmux.sock"
 CLEANED_UP=0
-BACKGROUND_PIDS=()
+typeset -A BACKGROUND_PIDS=()
 
 mkdir -p \
   "$ISOLATED_HOME" \
@@ -71,24 +71,58 @@ ISOLATED_ENV=(
   "ZDOTDIR=$ISOLATED_ZDOTDIR"
 )
 
-kill_background_job() {
-  local pid="$1" child
-  for child in $(pgrep -P "$pid" 2>/dev/null || true); do
-    kill_background_job "$child"
-  done
-  kill "$pid" >/dev/null 2>&1 || true
+reap_background_pid() {
+  local pid="$1" exit_status=0
+  wait "$pid" || exit_status=$?
+  unset "BACKGROUND_PIDS[$pid]"
+  return "$exit_status"
 }
 
 cleanup() {
   (( CLEANED_UP )) && return 0
   CLEANED_UP=1
-  local pid
-  for pid in "${BACKGROUND_PIDS[@]}"; do
-    kill_background_job "$pid"
-  done
-  for pid in "${BACKGROUND_PIDS[@]}"; do
-    wait "$pid" 2>/dev/null || true
-  done
+  local -a active_pids=("${(@k)BACKGROUND_PIDS}")
+  if (( ${#active_pids[@]} )); then
+    local descendants pid
+    descendants="$(
+      command ps -ax -o pid=,ppid= 2>/dev/null | command awk -v roots="${active_pids[*]}" '
+        BEGIN {
+          n = split(roots, r, " ")
+          for (i = 1; i <= n; i++) if (r[i] != "") target[r[i]] = 1
+        }
+        {
+          pid = $1 + 0
+          ppid = $2 + 0
+          parent[pid] = ppid
+          pids[++count] = pid
+        }
+        END {
+          changed = 1
+          while (changed) {
+            changed = 0
+            for (i = 1; i <= count; i++) {
+              p = pids[i]
+              if (!target[p] && target[parent[p]]) {
+                target[p] = 1
+                changed = 1
+              }
+            }
+          }
+          for (i = 1; i <= count; i++) {
+            p = pids[i]
+            if (target[p]) print p
+          }
+        }
+      '
+    )" || descendants=""
+    for pid in "${active_pids[@]}" ${=descendants}; do
+      kill "$pid" >/dev/null 2>&1 || true
+    done
+    for pid in "${active_pids[@]}"; do
+      wait "$pid" 2>/dev/null || true
+    done
+    BACKGROUND_PIDS=()
+  fi
   if [[ -S "$TMUX_SOCKET" ]]; then
     env "${ISOLATED_ENV[@]}" tmux -S "$TMUX_SOCKET" \
       kill-server >/dev/null 2>&1 || true
@@ -113,7 +147,7 @@ require() {
 assert_line() {
   local output="$1"
   local expected="$2"
-  grep -Fxq -- "$expected" <<<"$output" || {
+  [[ $'\n'"$output"$'\n' == *$'\n'"$expected"$'\n'* ]] || {
     printf "Missing expected output: %s\n" "$expected" >&2
     exit 1
   }
@@ -188,9 +222,9 @@ RUNTIME_SPECS=(
 )
 typeset -A RUNTIME_SPEC_PIDS
 for spec in "${RUNTIME_SPECS[@]}"; do
-  TMPDIR="$SPEC_TMP" python3 "tests/${spec}_spec.py" "$ROOT" >"$CHECK_WORK_DIR/spec-$spec.log" 2>&1 &
+  TMPDIR="$SPEC_TMP" python3 -B "tests/${spec}_spec.py" "$ROOT" >"$CHECK_WORK_DIR/spec-$spec.log" 2>&1 &
   RUNTIME_SPEC_PIDS[$spec]="$!"
-  BACKGROUND_PIDS+=("$!")
+  BACKGROUND_PIDS[$!]=1
 done
 
 SKETCHYBAR_BUILD_LOG="$CHECK_WORK_DIR/sketchybar-helpers.log"
@@ -206,7 +240,7 @@ SKETCHYBAR_BUILD_LOG="$CHECK_WORK_DIR/sketchybar-helpers.log"
     home/.config/sketchybar/helpers/menus/menus.c
 ) >"$SKETCHYBAR_BUILD_LOG" 2>&1 &
 SKETCHYBAR_BUILD_PID="$!"
-BACKGROUND_PIDS+=("$SKETCHYBAR_BUILD_PID")
+BACKGROUND_PIDS[$SKETCHYBAR_BUILD_PID]=1
 
 if (( RUN_LIVE_CHECKS )); then
   for command in aerospace brew fc-match fc-scan; do
@@ -216,7 +250,7 @@ if (( RUN_LIVE_CHECKS )); then
   typeset -A LIVE_CHECK_PIDS
 
   (
-    python3 - home/.config/kitty/kitty.conf <<'PY'
+    python3 -B - home/.config/kitty/kitty.conf <<'PY'
 import shlex
 import subprocess
 import sys
@@ -294,7 +328,7 @@ for file_name, index, expected, field_index, label in pending_scans:
 PY
   ) >"$CHECK_WORK_DIR/live-kitty-fonts.log" 2>&1 &
   LIVE_CHECK_PIDS[kitty_fonts]="$!"
-  BACKGROUND_PIDS+=("$!")
+  BACKGROUND_PIDS[$!]=1
 
   (
     stderr_file="$CHECK_WORK_DIR/sketchybar-font.stderr"
@@ -324,23 +358,26 @@ LUA
     fi
   ) >"$CHECK_WORK_DIR/live-sketchybar-font.log" 2>&1 &
   LIVE_CHECK_PIDS[sketchybar_font]="$!"
-  BACKGROUND_PIDS+=("$!")
+  BACKGROUND_PIDS[$!]=1
 
   (
     # setup.sh's preflight already compares the active config with the
     # repository copy and runs the strict dry-run reload. It defers both when
     # AeroSpace is not running, which the live check treats as a failure.
     # The aerospace CLI needs the real user session, so no ISOLATED_ENV here.
-    # -a: a kitty window opened by AeroSpace runs this check under AeroSpace.
-    pgrep -a -x AeroSpace >/dev/null || {
-      printf "AeroSpace is not running.\n" >&2
-      exit 1
-    }
-    zsh -fc 'source "$1"; preflight_aerospace_config' \
-      setup-aerospace "$ROOT/setup.sh"
+    zsh -fc '
+      source "$1"
+      deferred=0
+      info() { deferred=1; }
+      preflight_aerospace_config
+      if (( deferred )); then
+        printf "AeroSpace is not running.\n" >&2
+        exit 1
+      fi
+    ' setup-aerospace "$ROOT/setup.sh"
   ) >"$CHECK_WORK_DIR/live-aerospace.log" 2>&1 &
   LIVE_CHECK_PIDS[aerospace]="$!"
-  BACKGROUND_PIDS+=("$!")
+  BACKGROUND_PIDS[$!]=1
 
   (
     installed_tmux_plugins="$HOME/.tmux/plugins"
@@ -360,7 +397,7 @@ LUA
       "XDG_STATE_HOME=$tmux_live_home/.local/state"
     )
     manifest_target_dirs="$(
-      env "${tmux_live_env[@]}" zsh -c \
+      env "${tmux_live_env[@]}" zsh -fc \
         'source "$1"; stow_target_directories' zsh "$ROOT/setup.sh"
     )"
     [[ -n "$manifest_target_dirs" ]]
@@ -396,7 +433,7 @@ LUA
     env "${tmux_live_env[@]}" tmux -S "$TMUX_SOCKET" kill-server
   ) >"$CHECK_WORK_DIR/live-tmux.log" 2>&1 &
   LIVE_CHECK_PIDS[tmux]="$!"
-  BACKGROUND_PIDS+=("$!")
+  BACKGROUND_PIDS[$!]=1
 
   (
     source "$ROOT/lib/brew_bundle.zsh"
@@ -408,7 +445,7 @@ LUA
       brew bundle check --file="$ROOT/Brewfile" --verbose
   ) >"$CHECK_WORK_DIR/live-brew-check.log" 2>&1 &
   LIVE_CHECK_PIDS[brew_check]="$!"
-  BACKGROUND_PIDS+=("$!")
+  BACKGROUND_PIDS[$!]=1
 
   (
     source "$ROOT/lib/brew_bundle.zsh"
@@ -417,7 +454,7 @@ LUA
     brew_check_linkage
   ) >"$CHECK_WORK_DIR/live-brew-linkage.log" 2>&1 &
   LIVE_CHECK_PIDS[brew_linkage]="$!"
-  BACKGROUND_PIDS+=("$!")
+  BACKGROUND_PIDS[$!]=1
 
   (
     source "$ROOT/lib/brew_bundle.zsh"
@@ -426,7 +463,7 @@ LUA
     brew_bundle_report_extras "$ROOT/Brewfile"
   ) >"$CHECK_WORK_DIR/live-brew-cleanup.log" 2>&1 &
   LIVE_CHECK_PIDS[brew_cleanup]="$!"
-  BACKGROUND_PIDS+=("$!")
+  BACKGROUND_PIDS[$!]=1
 fi
 
 SETUP_PREFLIGHT_LOG="$CHECK_WORK_DIR/setup-preflight.log"
@@ -462,52 +499,71 @@ printf '%s\n' --adopt '--ignore=^never-match-home$' \
 printf '%s\n' --no-folding '--ignore=^never-match-cwd$' \
   >"$SETUP_FIXTURE_TMP/.stowrc"
 
-write_tree_snapshot() {
-  python3 - "$1" <<'PY'
+SNAPSHOT_WORKER='
 import hashlib
 import os
 import stat
 import sys
 from pathlib import Path
 
-root = Path(sys.argv[1])
+
+def snapshot(root: Path, destination: Path) -> None:
+    lines: list[str] = []
+
+    def describe(path: Path, relative: str, kind: str, payload: str) -> None:
+        metadata = path.lstat()
+        mode = f"{stat.S_IMODE(metadata.st_mode):04o}"
+        lines.append(
+            f"{relative}\t{kind}\t{mode}\t{metadata.st_uid}\t{metadata.st_gid}"
+            f"\t{metadata.st_flags}\t{metadata.st_mtime_ns}\t{payload}\n"
+        )
+
+    def visit(directory: Path) -> None:
+        with os.scandir(directory) as entries:
+            ordered = sorted(entries, key=lambda item: item.name)
+        for entry in ordered:
+            path = Path(entry.path)
+            relative = path.relative_to(root).as_posix()
+            if entry.is_symlink():
+                describe(path, relative, "L", os.readlink(path))
+            elif entry.is_dir(follow_symlinks=False):
+                describe(path, relative, "D", "")
+                visit(path)
+            elif entry.is_file(follow_symlinks=False):
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                describe(path, relative, "F", digest)
+            else:
+                describe(path, relative, "O", "")
+
+    describe(root, ".", "D", "")
+    visit(root)
+    destination.write_text("".join(lines), encoding="utf-8")
 
 
-def describe(path: Path, relative: str, kind: str, payload: str) -> None:
-    metadata = path.lstat()
-    mode = f"{stat.S_IMODE(metadata.st_mode):04o}"
-    print(
-        relative,
-        kind,
-        mode,
-        metadata.st_uid,
-        metadata.st_gid,
-        metadata.st_flags,
-        metadata.st_mtime_ns,
-        payload,
-        sep="\t",
-    )
+while True:
+    root_line = sys.stdin.readline()
+    if not root_line:
+        break
+    dest_line = sys.stdin.readline()
+    if not dest_line:
+        raise SystemExit("Incomplete snapshot request")
+    snapshot(Path(root_line.rstrip("\n")), Path(dest_line.rstrip("\n")))
+    sys.stdout.write("OK\n")
+    sys.stdout.flush()
+'
+coproc python3 -B -c "$SNAPSHOT_WORKER"
+SNAPSHOT_PID="$!"
+exec {SNAPSHOT_IN}>&p {SNAPSHOT_OUT}<&p
+coproc :
 
-
-def visit(directory: Path) -> None:
-    for entry in sorted(os.scandir(directory), key=lambda item: item.name):
-        path = Path(entry.path)
-        relative = path.relative_to(root).as_posix()
-        if entry.is_symlink():
-            describe(path, relative, "L", os.readlink(path))
-        elif entry.is_dir(follow_symlinks=False):
-            describe(path, relative, "D", "")
-            visit(path)
-        elif entry.is_file(follow_symlinks=False):
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            describe(path, relative, "F", digest)
-        else:
-            describe(path, relative, "O", "")
-
-
-describe(root, ".", "D", "")
-visit(root)
-PY
+write_tree_snapshot() {
+  local root="$1"
+  local destination="$2"
+  local reply=""
+  print -ru "$SNAPSHOT_IN" -- "$root"
+  print -ru "$SNAPSHOT_IN" -- "$destination"
+  IFS= read -ru "$SNAPSHOT_OUT" reply
+  [[ "$reply" == "OK" ]]
 }
 
 run_setup_preflight() {
@@ -584,6 +640,9 @@ run_setup_preflight() {
         github-checkout)
           preflight_github_checkout "zdharma-continuum/zinit" "$5"
           ;;
+        existing-checkouts)
+          preflight_existing_git_checkouts
+          ;;
         stow-real-conflict)
           run_stow --dir="$DOTFILES_DIR" --restow --target="$HOME" home
           ;;
@@ -611,7 +670,7 @@ assert_setup_preflight() {
   local output="$SETUP_SNAPSHOT_DIR/$name.out"
   local exit_status=0 pattern
 
-  write_tree_snapshot "$SETUP_FIXTURE_ROOT" >"$before"
+  write_tree_snapshot "$SETUP_FIXTURE_ROOT" "$before"
   run_setup_preflight "$output" "$@" || exit_status=$?
   if [[ "$expectation" == accept ]] && (( exit_status != 0 )); then
     printf "Setup preflight fixture %s failed:\n" "$name" >&2
@@ -628,7 +687,7 @@ assert_setup_preflight() {
       exit 1
     }
   done
-  write_tree_snapshot "$SETUP_FIXTURE_ROOT" >"$after"
+  write_tree_snapshot "$SETUP_FIXTURE_ROOT" "$after"
   cmp -s "$before" "$after" || {
     printf "Setup preflight fixture %s mutated its target:\n" "$name" >&2
     diff -u "$before" "$after" >&2 || true
@@ -642,27 +701,20 @@ assert_setup_preflight() {
 
 assert_setup_preflight clean accept
 
-mkdir -p "$SETUP_FIXTURE_SOURCE/home/.config/yazi/flavors"
-ln -s "$SETUP_FIXTURE_SOURCE/home/.config/yazi" \
-  "$SETUP_FIXTURE_HOME/.config/yazi"
-assert_setup_preflight folded reject \
-  "Ignored machine-local data would be stranded by Stow migration: $SETUP_FIXTURE_SOURCE/home/.config/yazi/flavors"
-rm -- "$SETUP_FIXTURE_HOME/.config/yazi"
-rmdir "$SETUP_FIXTURE_SOURCE/home/.config/yazi/flavors"
-
-# An ignored entry below a folded sub-directory stays reachable through its
-# link, and a Finder .DS_Store is not machine-local data, so neither blocks
-# migration.
-mkdir -p "$SETUP_FIXTURE_SOURCE/home/.config/yazi/plugins"
-: >"$SETUP_FIXTURE_SOURCE/home/.config/yazi/plugins/fixture-ignored"
+# A managed directory symlink and ignored source entries must pass preflight
+# without forking realpath or failing Stow simulation.
+: >"$SETUP_FIXTURE_SOURCE/home/.config/yazi/fixture-ignored"
 : >"$SETUP_FIXTURE_SOURCE/home/.config/yazi/.DS_Store"
-ln -s "$SETUP_FIXTURE_SOURCE/home/.config/yazi" \
-  "$SETUP_FIXTURE_HOME/.config/yazi"
-assert_setup_preflight folded-reachable accept
+ln -s ../../source/home/.config/yazi "$SETUP_FIXTURE_HOME/.config/yazi"
+assert_setup_preflight folded-managed accept
 rm -- "$SETUP_FIXTURE_HOME/.config/yazi" \
-  "$SETUP_FIXTURE_SOURCE/home/.config/yazi/plugins/fixture-ignored" \
+  "$SETUP_FIXTURE_SOURCE/home/.config/yazi/fixture-ignored" \
   "$SETUP_FIXTURE_SOURCE/home/.config/yazi/.DS_Store"
-rmdir "$SETUP_FIXTURE_SOURCE/home/.config/yazi/plugins"
+
+ln -s "$SETUP_FIXTURE_HOME/missing-yazi" "$SETUP_FIXTURE_HOME/.config/yazi"
+assert_setup_preflight dangling-symlink reject \
+  "Stow conflict: $SETUP_FIXTURE_HOME/.config/yazi is not managed by this repository."
+rm -- "$SETUP_FIXTURE_HOME/.config/yazi"
 
 mkdir -p "$SETUP_FIXTURE_HOME/.config/kitty"
 printf 'foreign managed state\n' \
@@ -683,23 +735,49 @@ assert_setup_preflight corrupt-git reject \
 
 wrong_origin_checkout="$SETUP_FIXTURE_HOME/wrong-zinit"
 git init --quiet "$wrong_origin_checkout"
-git -C "$wrong_origin_checkout" remote add origin \
-  https://github.com/example/not-zinit.git
+printf '[remote "origin"]\n\turl = https://github.com/example/not-zinit.git\n' \
+  >>"$wrong_origin_checkout/.git/config"
 assert_setup_preflight wrong-origin reject \
   "Unexpected origin for Git checkout zdharma-continuum/zinit at $wrong_origin_checkout: https://github.com/example/not-zinit.git" \
   -- github-checkout "$wrong_origin_checkout"
 
+wrong_tmux_checkout="$SETUP_FIXTURE_HOME/.tmux/plugins/tmux"
+mkdir -p "${wrong_tmux_checkout:h}"
+git init --quiet "$wrong_tmux_checkout"
+printf '[remote "origin"]\n\turl = https://github.com/example/not-catppuccin.git\n' \
+  >>"$wrong_tmux_checkout/.git/config"
+assert_setup_preflight wrong-tmux-origin reject \
+  "Unexpected origin for Git checkout catppuccin/tmux at $wrong_tmux_checkout: https://github.com/example/not-catppuccin.git" \
+  -- existing-checkouts
+rm -rf -- "$SETUP_FIXTURE_HOME/.tmux"
+
 printf '../escape\n' >>"$SETUP_FIXTURE_SOURCE/stow-target-dirs.txt"
 assert_setup_preflight invalid reject 'Invalid Stow target directory: ../escape'
+
+env "${ISOLATED_ENV[@]}" HOME="$CHECK_WORK_DIR/tmux-plugin-home" zsh -fc '
+  set -euo pipefail
+  source "$1"
+  ensure_latest_git_checkout() { mkdir -p "$2/.git"; }
+  mkdir -p "$HOME/.tmux/plugins/tpm/.git" "$HOME/.tmux/plugins/tmux-extra/.git"
+  : >"$HOME/.tmux/plugins/.stale"
+  install_tmux_plugins >/dev/null
+  [[ -d "$HOME/.tmux/plugins/tmux/.git" ]]
+  [[ ! -e "$HOME/.tmux/plugins/tpm" ]]
+  [[ ! -e "$HOME/.tmux/plugins/tmux-extra" ]]
+  [[ ! -e "$HOME/.tmux/plugins/.stale" ]]
+' setup-tmux-plugins "$ROOT/setup.sh"
 
 rg -Fq 'use = "yazi-rs/flavors:catppuccin-mocha"' home/.config/yazi/package.toml
 if rg 'pgrep -' setup.sh | rg -vqF 'pgrep -a -x "$1"'; then
   printf "Setup must check processes with process_running, which includes pgrep's ancestors.\n" >&2
   exit 1
 fi
+
+exec {SNAPSHOT_IN}>&- {SNAPSHOT_OUT}<&-
+wait "$SNAPSHOT_PID"
 ) >"$SETUP_PREFLIGHT_LOG" 2>&1 &
 SETUP_PREFLIGHT_PID="$!"
-BACKGROUND_PIDS+=("$SETUP_PREFLIGHT_PID")
+BACKGROUND_PIDS[$SETUP_PREFLIGHT_PID]=1
 
 log "Checking shell syntax"
 for file in setup.sh check.sh lib/*.zsh home/.zprofile home/.zshrc \
@@ -750,7 +828,7 @@ run_setup_cli() {
     POISON_MARKER="$2"
     shift 2
     poison() { print -r -- "$1" >>"$POISON_MARKER"; return 97; }
-    for name in brew curl defaults git killall make npm open osascript stow sudo ya \
+    for name in brew curl defaults git killall make open osascript stow sudo ya \
       ${(k)functions:#(main|parse_args|usage|cleanup_sudo|poison)}; do
       functions[$name]="poison $name"
     done
@@ -788,7 +866,7 @@ lua tests/app_icons_spec.lua "$ROOT"
 
 log "Checking TOML"
 config_files=("${(@f)$(repo_files '*.toml' '*.json' '*.jsonc')}")
-python3 - "${config_files[@]}" <<'PY'
+python3 -B - "${config_files[@]}" <<'PY'
 import json
 import sys
 import tomllib
@@ -944,49 +1022,59 @@ log "Checking Brewfile"
 
 log "Checking generated-state boundaries"
 [[ -s home/.codex/AGENTS.md ]]
-if git check-ignore --no-index -q home/.codex/AGENTS.md; then
-  printf "Shared Codex instructions must not be Git-ignored.\n" >&2
+expected_git_ignored=(
+  .DS_Store
+  home/.DS_Store
+  home/.config/.DS_Store
+  .codex/config.toml
+  __pycache__/
+  tests/__pycache__/brew_bundle_spec.cpython-313.pyc
+  tests/fixture.pyc
+  tests/fixture.pyo
+  tests/fixture.pyd
+)
+git_ignore_probe=(
+  home/.codex/AGENTS.md
+  setup.sh
+  tests/brew_bundle_spec.py
+  "${expected_git_ignored[@]}"
+)
+actual_git_ignored="$(
+  printf '%s\n' "${git_ignore_probe[@]}" \
+    | git check-ignore --no-index --stdin
+)"
+[[ "$actual_git_ignored" == "${(F)expected_git_ignored}" ]] || {
+  printf "Unexpected .gitignore behavior:\n%s\n" "$actual_git_ignored" >&2
   exit 1
-fi
-codex_local_paths=(config.toml AGENTS.override.md AGENTS.md.bak skills/test/SKILL.md future-state.json)
-for local_path in "${codex_local_paths[@]}"; do
-  git check-ignore --no-index -q "home/.codex/$local_path"
-done
+}
 env "${ISOLATED_ENV[@]}" zsh -fc '
   set -euo pipefail
   source "$1"
-  shift
   load_stow_ignore_patterns
+  stow_path_is_ignored .stow-local-ignore
+  stow_path_is_ignored .DS_Store
+  stow_path_is_ignored .config/.DS_Store
+  stow_path_is_ignored .codex/.DS_Store
   ! stow_path_is_ignored .codex/AGENTS.md
-  for local_path in "$@"; do
-    stow_path_is_ignored ".codex/$local_path"
-  done
-' setup-stow-ignore "$ROOT/setup.sh" "${codex_local_paths[@]}"
+  ! stow_path_is_ignored .zshrc
+' setup-stow-ignore "$ROOT/setup.sh"
 
-log "Checking tmux plugin manifest"
-rg -Fxq 'set -g status-left ""' home/.tmux.conf
-rg -Fxq 'source-file ~/.tmux/plugins/tmux/catppuccin_options_tmux.conf' home/.tmux.conf
-rg -Fxq 'source-file ~/.tmux/plugins/tmux/catppuccin_tmux.conf' home/.tmux.conf
-if rg -q '^[[:space:]]*set -g @plugin' home/.tmux.conf; then
-  printf "tmux plugins must be declared only in plugins.conf.\n" >&2
-  exit 1
-fi
-# Validate the manifest parser and exact-basename pruning in an isolated HOME.
-env "${ISOLATED_ENV[@]}" HOME="$CHECK_WORK_DIR/tmux-manifest-home" zsh -fc '
-  set -euo pipefail
-  source "$1"
-  preflight_tmux_plugins >/dev/null
-  ensure_latest_git_checkout() { mkdir -p "$2/.git"; }
-  mkdir -p "$HOME/.tmux/plugins/tpm/.git" "$HOME/.tmux/plugins/tmux-extra/.git"
-  install_tmux_plugins >/dev/null
-  [[ -d "$HOME/.tmux/plugins/tmux/.git" ]]
-  [[ ! -e "$HOME/.tmux/plugins/tpm" ]]
-  [[ ! -e "$HOME/.tmux/plugins/tmux-extra" ]]
-' setup-tmux-plugins "$ROOT/setup.sh"
+log "Checking tmux configuration"
+[[ ! -e home/.config/tmux/plugins.conf ]]
+tmux_conf="$(<home/.tmux.conf)"
+assert_line "$tmux_conf" 'set -g status-left ""'
+assert_line "$tmux_conf" 'source-file ~/.tmux/plugins/tmux/catppuccin_options_tmux.conf'
+assert_line "$tmux_conf" 'source-file ~/.tmux/plugins/tmux/catppuccin_tmux.conf'
+for tmux_line in "${(@f)tmux_conf}"; do
+  if [[ "${tmux_line#"${tmux_line%%[![:space:]]*}"}" == "set -g @plugin"* ]]; then
+    printf "tmux plugins are managed by setup.sh, not @plugin lines.\n" >&2
+    exit 1
+  fi
+done
 
 log "Reading the Stow target-directory manifest"
 manifest_target_dirs="$(
-  env "${ISOLATED_ENV[@]}" zsh -c \
+  env "${ISOLATED_ENV[@]}" zsh -fc \
     'source "$1"; stow_target_directories' zsh "$ROOT/setup.sh"
 )"
 manifest_file_lines="$(
@@ -1014,11 +1102,13 @@ write_stow_plan "$ROOT" "$stow_target" "$worktree_leaf_plan"
 write_stow_plan "$CANDIDATE_ROOT" "$stow_target" "$candidate_leaf_plan"
 
 ignored_plan="$CHECK_WORK_DIR/stow-ignored.plan"
-mkdir -p "$CANDIDATE_ROOT/home/.config/yazi/flavors/test.yazi"
-: >"$CANDIDATE_ROOT/home/.config/yazi/flavors/test.yazi/flavor.toml"
-for local_path in "${codex_local_paths[@]}"; do
-  mkdir -p "$CANDIDATE_ROOT/home/.codex/${local_path:h}"
-  : >"$CANDIDATE_ROOT/home/.codex/$local_path"
+for ds_store_dir in \
+  "$CANDIDATE_ROOT/home" \
+  "$CANDIDATE_ROOT/home/.codex" \
+  "$CANDIDATE_ROOT/home/.config" \
+  "$CANDIDATE_ROOT/home/.config/kitty" \
+  "$CANDIDATE_ROOT/home/.config/yazi"; do
+  : >"$ds_store_dir/.DS_Store"
 done
 write_stow_plan "$CANDIDATE_ROOT" "$stow_target" "$ignored_plan"
 if ! cmp -s "$candidate_leaf_plan" "$ignored_plan"; then
@@ -1046,7 +1136,7 @@ snapshot_git diff --cached --check HEAD -- :/
 
 log "Checking setup preflight isolation and conflict behavior"
 setup_preflight_failed=0
-wait "$SETUP_PREFLIGHT_PID" || setup_preflight_failed=1
+reap_background_pid "$SETUP_PREFLIGHT_PID" || setup_preflight_failed=1
 if (( setup_preflight_failed )); then
   cat "$SETUP_PREFLIGHT_LOG" >&2
   exit 1
@@ -1056,7 +1146,7 @@ cat "$SETUP_PREFLIGHT_LOG"
 log "Checking shell runtime regression fixtures"
 runtime_spec_failed=0
 for spec in "${RUNTIME_SPECS[@]}"; do
-  wait "${RUNTIME_SPEC_PIDS[$spec]}" || runtime_spec_failed=1
+  reap_background_pid "${RUNTIME_SPEC_PIDS[$spec]}" || runtime_spec_failed=1
   cat "$CHECK_WORK_DIR/spec-$spec.log"
 done
 if (( runtime_spec_failed )); then
@@ -1066,7 +1156,7 @@ fi
 
 log "Building and analyzing SketchyBar helpers"
 sketchybar_build_failed=0
-wait "$SKETCHYBAR_BUILD_PID" || sketchybar_build_failed=1
+reap_background_pid "$SKETCHYBAR_BUILD_PID" || sketchybar_build_failed=1
 cat "$SKETCHYBAR_BUILD_LOG"
 if (( sketchybar_build_failed )); then
   printf "SketchyBar helper build or static analysis failed.\n" >&2
@@ -1087,12 +1177,12 @@ if (( RUN_LIVE_CHECKS )); then
     live_title="${live_rest%:*}"
     live_log="${live_rest##*:}"
     log "$live_title"
-    wait "${LIVE_CHECK_PIDS[$live_key]}" || live_check_failed=1
+    reap_background_pid "${LIVE_CHECK_PIDS[$live_key]}" || live_check_failed=1
     cat "$CHECK_WORK_DIR/$live_log"
   done
 
   log "Reporting unmanaged Brew dependencies"
-  wait "${LIVE_CHECK_PIDS[brew_cleanup]}" || BREW_AUDIT_INCOMPLETE=1
+  reap_background_pid "${LIVE_CHECK_PIDS[brew_cleanup]}" || BREW_AUDIT_INCOMPLETE=1
   cat "$CHECK_WORK_DIR/live-brew-cleanup.log"
 
   (( live_check_failed == 0 )) || exit 1
