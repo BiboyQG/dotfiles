@@ -145,7 +145,7 @@ repo_files() {
   git ls-files -co --exclude-standard -- "$@"
 }
 
-for command in jq json5 lua luac node rg ruby stow tmux; do
+for command in lua luac python3 rg ruby stow tmux; do
   require "$command"
 done
 
@@ -169,45 +169,20 @@ snapshot_git add -A -- :/
 snapshot_git ls-files --error-unmatch -- stow-target-dirs.txt >/dev/null
 snapshot_git checkout-index --all --prefix="$CANDIDATE_ROOT/"
 
-log "Checking shell syntax"
-for file in setup.sh check.sh lib/*.zsh home/.zprofile home/.zshrc \
-  home/.config/aerospace/scripts/resize-edge; do
-  zsh -n "$file"
-done
-for file in \
-  home/bin/abs \
-  home/bin/ip; do
-  /bin/bash -n "$file"
-done
-
-log "Checking public IP helper behavior"
-IP_FIXTURE_DIR="$CHECK_WORK_DIR/ip-fixtures"
-mkdir -p "$IP_FIXTURE_DIR"
-cat >"$IP_FIXTURE_DIR/curl" <<'BASH'
-#!/bin/bash
-set -euo pipefail
-url="${@: -1}"
-case "$IP_MOCK_SCENARIO:$url" in
-  primary_success:https://api.ipify.org) printf '203.0.113.7\n' ;;
-  fallback:https://api.ipify.org) printf '999.1.2.3\n' ;;
-  fallback:https://ipv4.icanhazip.com) printf '198.51.100.17\n' ;;
-  *) exit 22 ;;
-esac
-BASH
-chmod +x "$IP_FIXTURE_DIR/curl"
-
-[[ "$(env "${ISOLATED_ENV[@]}" PATH="$IP_FIXTURE_DIR:$PATH" IP_MOCK_SCENARIO=primary_success "$ROOT/home/bin/ip")" == "203.0.113.7" ]]
-[[ "$(env "${ISOLATED_ENV[@]}" PATH="$IP_FIXTURE_DIR:$PATH" IP_MOCK_SCENARIO=fallback "$ROOT/home/bin/ip")" == "198.51.100.17" ]]
-if env "${ISOLATED_ENV[@]}" PATH="$IP_FIXTURE_DIR:$PATH" IP_MOCK_SCENARIO=all_fail "$ROOT/home/bin/ip" >/dev/null 2>"$IP_FIXTURE_DIR/stderr"; then
-  printf "home/bin/ip succeeded when all endpoints failed.\n" >&2
+# Several background specs and live/preflight checks source setup.sh and
+# replace or call individual helpers; verify its source-safe entry guard first
+# so a broken guard aborts before any subshell can trigger main.
+[[ "$(tail -n 3 setup.sh)" == 'if [[ "${ZSH_EVAL_CONTEXT:-}" == toplevel ]]; then
+  main "$@"
+fi' ]] || {
+  printf "setup.sh must keep main behind its source-safe entry guard\n" >&2
   exit 1
-fi
-[[ "$(<"$IP_FIXTURE_DIR/stderr")" == "unable to determine public IPv4" ]]
+}
 
-# The Python specs use separate temp dirs and lock files, and the SketchyBar
-# helper build writes only into $CHECK_WORK_DIR/helpers, so overlap both in the
-# background across the remaining checks and report their buffered output in
-# deterministic order before finishing.
+# The Python specs, SketchyBar helper build, setup preflight fixtures, and
+# isolated/read-only live checks write only into disjoint directories under
+# $CHECK_WORK_DIR, so overlap them in the background across the foreground
+# checks and report their buffered output in deterministic order below.
 RUNTIME_SPECS=(
   shell_syntax aerospace_resize zsh_completion zinit_update brew_bundle
 )
@@ -233,55 +208,229 @@ SKETCHYBAR_BUILD_LOG="$CHECK_WORK_DIR/sketchybar-helpers.log"
 SKETCHYBAR_BUILD_PID="$!"
 BACKGROUND_PIDS+=("$SKETCHYBAR_BUILD_PID")
 
-log "Checking setup command-line behavior"
-# The runs below source setup.sh and replace its steps afterwards, so a guard
-# that called main during source would run the real steps.
-[[ "$(tail -n 3 setup.sh)" == 'if [[ "${ZSH_EVAL_CONTEXT:-}" == toplevel ]]; then
-  main "$@"
-fi' ]] || {
-  printf "setup.sh must keep main behind its source-safe entry guard\n" >&2
-  exit 1
-}
+if (( RUN_LIVE_CHECKS )); then
+  for command in aerospace brew fc-match fc-scan; do
+    require "$command"
+  done
 
-SETUP_CLI_POISON="$CHECK_WORK_DIR/setup-cli-poison"
-# Only main and argument parsing run for real. Every other setup.sh function,
-# and the listed commands, records its name instead, so a setup.sh that
-# ignores its options fails here instead of setting up this Mac, whatever its
-# steps are named. cleanup_sudo stays real because it is the EXIT trap.
-run_setup_cli() {
-  local setup_script="$1"
-  shift
-  env "${ISOLATED_ENV[@]}" zsh -fc '
-    source "$1"
-    POISON_MARKER="$2"
-    shift 2
-    poison() { print -r -- "$1" >>"$POISON_MARKER"; return 97; }
-    for name in brew curl defaults git killall make npm open osascript stow sudo ya \
-      ${(k)functions:#(main|parse_args|usage|cleanup_sudo|poison)}; do
-      functions[$name]="poison $name"
-    done
-    main "$@"
-  ' setup-cli "$setup_script" "$SETUP_CLI_POISON" "$@"
-}
+  typeset -A LIVE_CHECK_PIDS
 
-help_status=0
-setup_help="$(run_setup_cli setup.sh --help)" || help_status=$?
-setup_status=0
-run_setup_cli setup.sh --invalid-check-option >/dev/null 2>&1 || setup_status=$?
-[[ ! -e "$SETUP_CLI_POISON" ]] || {
-  printf "setup.sh ran setup steps for --help or an invalid option:\n" >&2
-  sed 's/^/  /' "$SETUP_CLI_POISON" >&2
-  exit 1
-}
-(( help_status == 0 ))
-grep -Fq 'usage:' <<<"$setup_help"
-grep -Fq -- '--update' <<<"$setup_help"
-(( setup_status == 2 )) || {
-  printf "setup.sh returned %d for an invalid option; expected 2.\n" "$setup_status" >&2
-  exit 1
-}
+  (
+    python3 - home/.config/kitty/kitty.conf <<'PY'
+import shlex
+import subprocess
+import sys
+from pathlib import Path
 
-log "Checking setup preflight isolation and conflict behavior"
+FACE_KEYS = ("font_family", "bold_font", "italic_font", "bold_italic_font")
+MATCH_FORMAT = "%{file}\t%{index}\t%{postscriptname}\t%{family}\n"
+SCAN_FORMAT = "%{file}\t%{index}\t%{postscriptname}\t%{family}\n"
+
+
+def aliases(value: str) -> set[str]:
+    return {item.strip() for item in value.split(",") if item.strip()}
+
+
+def run(command: list[str]) -> str:
+    result = subprocess.run(command, check=True, text=True, capture_output=True)
+    return result.stdout
+
+
+def font_match(pattern: str) -> tuple[str, str, str, str]:
+    file_name, index, postscript_names, families = (
+        run(["fc-match", "-f", MATCH_FORMAT, pattern]).splitlines()[0].split("\t")
+    )
+    return file_name, index, postscript_names, families
+
+
+faces: dict[str, str] = {}
+symbol_families: set[str] = set()
+for raw_line in Path(sys.argv[1]).read_text().splitlines():
+    tokens = shlex.split(raw_line, comments=True)
+    if not tokens:
+        continue
+    if tokens[0] in FACE_KEYS:
+        faces[tokens[0]] = " ".join(tokens[1:])
+    elif tokens[0] == "symbol_map" and len(tokens) >= 3:
+        symbol_families.add(" ".join(tokens[2:]))
+
+missing = [key for key in FACE_KEYS if not faces.get(key)]
+if missing:
+    raise SystemExit(f"Kitty font settings are missing: {', '.join(missing)}")
+
+pending_scans: list[tuple[str, str, str, int, str]] = []
+for key in FACE_KEYS:
+    configured = faces[key]
+    if not configured.startswith("postscript_name="):
+        raise SystemExit(f"{key} must use postscript_name=: {configured}")
+    name = configured.removeprefix("postscript_name=")
+    file_name, index, postscript_names, _ = font_match(f":postscriptname={name}")
+    if name not in aliases(postscript_names):
+        raise SystemExit(f"Missing PostScript face: {name}")
+    pending_scans.append((file_name, index, name, 0, f"PostScript face {name!r}"))
+
+if not symbol_families:
+    raise SystemExit("Kitty configuration has no symbol_map families")
+for family in sorted(symbol_families):
+    file_name, index, _, families = font_match(family)
+    if family not in aliases(families):
+        raise SystemExit(f"fontconfig fell back while resolving family {family!r}")
+    pending_scans.append((file_name, index, family, 1, f"font family {family!r}"))
+
+unique_files = sorted({item[0] for item in pending_scans})
+scanned: dict[tuple[str, str], tuple[set[str], set[str]]] = {}
+for line in run(["fc-scan", "-f", SCAN_FORMAT, *unique_files]).splitlines():
+    fields = line.split("\t")
+    if len(fields) == 4:
+        scan_file, scan_index, ps_names, fam_names = fields
+        scan_key = (str(Path(scan_file).resolve()), scan_index)
+        prev_ps, prev_fam = scanned.get(scan_key, (set(), set()))
+        scanned[scan_key] = (prev_ps | aliases(ps_names), prev_fam | aliases(fam_names))
+
+for file_name, index, expected, field_index, label in pending_scans:
+    entry = scanned.get((str(Path(file_name).resolve()), index))
+    if not entry or expected not in entry[field_index]:
+        raise SystemExit(f"fc-scan did not confirm {label}")
+PY
+  ) >"$CHECK_WORK_DIR/live-kitty-fonts.log" 2>&1 &
+  LIVE_CHECK_PIDS[kitty_fonts]="$!"
+  BACKGROUND_PIDS+=("$!")
+
+  (
+    stderr_file="$CHECK_WORK_DIR/sketchybar-font.stderr"
+    if ! lua - "$ROOT/home/.config/sketchybar/helpers/app_icons.lua" \
+      2>"$stderr_file" <<'LUA'; then
+local icons = dofile(assert(arg[1]))
+local function is_pua(glyph)
+  if type(glyph) ~= "string" or utf8.len(glyph) ~= 1 then return false end
+  local code = utf8.codepoint(glyph)
+  return (code >= 0xE000 and code <= 0xF8FF)
+    or (code >= 0xF0000 and code <= 0xFFFFD)
+    or (code >= 0x100000 and code <= 0x10FFFD)
+end
+assert(type(icons) == "table", "app_icons did not return a table")
+assert(icons.Default ~= ":default:", "Default fell back to :default:")
+assert(is_pua(icons.Default), "Default did not resolve to a PUA codepoint")
+assert(is_pua(icons.Antigravity), "Antigravity did not resolve to a PUA codepoint")
+assert(icons.Antigravity ~= icons.Default, "Antigravity resolved to Default")
+LUA
+      cat "$stderr_file" >&2
+      exit 1
+    fi
+    if [[ -s "$stderr_file" ]]; then
+      printf "app_icons.lua wrote unexpected stderr output:\n" >&2
+      cat "$stderr_file" >&2
+      exit 1
+    fi
+  ) >"$CHECK_WORK_DIR/live-sketchybar-font.log" 2>&1 &
+  LIVE_CHECK_PIDS[sketchybar_font]="$!"
+  BACKGROUND_PIDS+=("$!")
+
+  (
+    # setup.sh's preflight already compares the active config with the
+    # repository copy and runs the strict dry-run reload. It defers both when
+    # AeroSpace is not running, which the live check treats as a failure.
+    # The aerospace CLI needs the real user session, so no ISOLATED_ENV here.
+    # -a: a kitty window opened by AeroSpace runs this check under AeroSpace.
+    pgrep -a -x AeroSpace >/dev/null || {
+      printf "AeroSpace is not running.\n" >&2
+      exit 1
+    }
+    zsh -fc 'source "$1"; preflight_aerospace_config' \
+      setup-aerospace "$ROOT/setup.sh"
+  ) >"$CHECK_WORK_DIR/live-aerospace.log" 2>&1 &
+  LIVE_CHECK_PIDS[aerospace]="$!"
+  BACKGROUND_PIDS+=("$!")
+
+  (
+    installed_tmux_plugins="$HOME/.tmux/plugins"
+    [[ -r "$installed_tmux_plugins/tmux/catppuccin_options_tmux.conf" \
+      && -r "$installed_tmux_plugins/tmux/catppuccin_tmux.conf" ]] || {
+      printf "Installed Catppuccin tmux plugin files are missing: %s\n" \
+        "$installed_tmux_plugins/tmux" >&2
+      exit 1
+    }
+    tmux_live_home="$CHECK_WORK_DIR/tmux-live-home"
+    tmux_live_env=(
+      "${ISOLATED_ENV[@]}"
+      "HOME=$tmux_live_home"
+      "XDG_CONFIG_HOME=$tmux_live_home/.config"
+      "XDG_DATA_HOME=$tmux_live_home/.local/share"
+      "XDG_CACHE_HOME=$tmux_live_home/.cache"
+      "XDG_STATE_HOME=$tmux_live_home/.local/state"
+    )
+    manifest_target_dirs="$(
+      env "${tmux_live_env[@]}" zsh -c \
+        'source "$1"; stow_target_directories' zsh "$ROOT/setup.sh"
+    )"
+    [[ -n "$manifest_target_dirs" ]]
+    create_stow_target "$tmux_live_home"
+    (
+      cd "$ISOLATED_TMP"
+      env HOME="$STOW_CONFIG_HOME" LC_ALL=C \
+        stow --dir="$ROOT" --target="$tmux_live_home" home
+    )
+    mkdir -p "$tmux_live_home/.tmux"
+    ln -s "$installed_tmux_plugins" "$tmux_live_home/.tmux/plugins"
+    tmux_config_output="$CHECK_WORK_DIR/tmux-config.out"
+    if ! env "${tmux_live_env[@]}" tmux -S "$TMUX_SOCKET" \
+      -f /dev/null \
+      new-session -d -s dotfiles-check /usr/bin/tail -f /dev/null \
+      >"$tmux_config_output" 2>&1; then
+      sed 's/^/  /' "$tmux_config_output" >&2
+      exit 1
+    fi
+    if ! env "${tmux_live_env[@]}" tmux -S "$TMUX_SOCKET" \
+      source-file "$tmux_live_home/.tmux.conf" \
+      >>"$tmux_config_output" 2>&1; then
+      printf "tmux rejected the configuration:\n" >&2
+      sed 's/^/  /' "$tmux_config_output" >&2
+      exit 1
+    fi
+    [[ ! -s "$tmux_config_output" ]] || {
+      printf "tmux reported configuration diagnostics:\n" >&2
+      sed 's/^/  /' "$tmux_config_output" >&2
+      exit 1
+    }
+    [[ -z "$(env "${tmux_live_env[@]}" tmux -S "$TMUX_SOCKET" show-options -gv status-left)" ]]
+    env "${tmux_live_env[@]}" tmux -S "$TMUX_SOCKET" kill-server
+  ) >"$CHECK_WORK_DIR/live-tmux.log" 2>&1 &
+  LIVE_CHECK_PIDS[tmux]="$!"
+  BACKGROUND_PIDS+=("$!")
+
+  (
+    source "$ROOT/lib/brew_bundle.zsh"
+    export HOMEBREW_NO_AUTO_UPDATE=1
+    # Missing packages fail the check; merely outdated ones are setup.sh's job.
+    export HOMEBREW_BUNDLE_NO_UPGRADE=1
+    bundle_cask_skip="$(brew_bundle_cask_skip)"
+    HOMEBREW_BUNDLE_CASK_SKIP="$bundle_cask_skip" \
+      brew bundle check --file="$ROOT/Brewfile" --verbose
+  ) >"$CHECK_WORK_DIR/live-brew-check.log" 2>&1 &
+  LIVE_CHECK_PIDS[brew_check]="$!"
+  BACKGROUND_PIDS+=("$!")
+
+  (
+    source "$ROOT/lib/brew_bundle.zsh"
+    export HOMEBREW_NO_AUTO_UPDATE=1
+    export HOMEBREW_BUNDLE_NO_UPGRADE=1
+    brew_check_linkage
+  ) >"$CHECK_WORK_DIR/live-brew-linkage.log" 2>&1 &
+  LIVE_CHECK_PIDS[brew_linkage]="$!"
+  BACKGROUND_PIDS+=("$!")
+
+  (
+    source "$ROOT/lib/brew_bundle.zsh"
+    export HOMEBREW_NO_AUTO_UPDATE=1
+    export HOMEBREW_BUNDLE_NO_UPGRADE=1
+    brew_bundle_report_extras "$ROOT/Brewfile"
+  ) >"$CHECK_WORK_DIR/live-brew-cleanup.log" 2>&1 &
+  LIVE_CHECK_PIDS[brew_cleanup]="$!"
+  BACKGROUND_PIDS+=("$!")
+fi
+
+SETUP_PREFLIGHT_LOG="$CHECK_WORK_DIR/setup-preflight.log"
+(
 SETUP_FIXTURE_ROOT="$CHECK_WORK_DIR/setup-preflight"
 SETUP_FIXTURE_SOURCE="$SETUP_FIXTURE_ROOT/source"
 SETUP_FIXTURE_HOME="$SETUP_FIXTURE_ROOT/home"
@@ -548,6 +697,83 @@ if rg 'pgrep -' setup.sh | rg -vqF 'pgrep -a -x "$1"'; then
   printf "Setup must check processes with process_running, which includes pgrep's ancestors.\n" >&2
   exit 1
 fi
+) >"$SETUP_PREFLIGHT_LOG" 2>&1 &
+SETUP_PREFLIGHT_PID="$!"
+BACKGROUND_PIDS+=("$SETUP_PREFLIGHT_PID")
+
+log "Checking shell syntax"
+for file in setup.sh check.sh lib/*.zsh home/.zprofile home/.zshrc \
+  home/.config/aerospace/scripts/resize-edge; do
+  zsh -n "$file"
+done
+for file in \
+  home/bin/abs \
+  home/bin/ip; do
+  /bin/bash -n "$file"
+done
+
+log "Checking public IP helper behavior"
+IP_FIXTURE_DIR="$CHECK_WORK_DIR/ip-fixtures"
+mkdir -p "$IP_FIXTURE_DIR"
+cat >"$IP_FIXTURE_DIR/curl" <<'BASH'
+#!/bin/bash
+set -euo pipefail
+url="${@: -1}"
+case "$IP_MOCK_SCENARIO:$url" in
+  primary_success:https://api.ipify.org) printf '203.0.113.7\n' ;;
+  fallback:https://api.ipify.org) printf '999.1.2.3\n' ;;
+  fallback:https://ipv4.icanhazip.com) printf '198.51.100.17\n' ;;
+  *) exit 22 ;;
+esac
+BASH
+chmod +x "$IP_FIXTURE_DIR/curl"
+
+[[ "$(env "${ISOLATED_ENV[@]}" PATH="$IP_FIXTURE_DIR:$PATH" IP_MOCK_SCENARIO=primary_success "$ROOT/home/bin/ip")" == "203.0.113.7" ]]
+[[ "$(env "${ISOLATED_ENV[@]}" PATH="$IP_FIXTURE_DIR:$PATH" IP_MOCK_SCENARIO=fallback "$ROOT/home/bin/ip")" == "198.51.100.17" ]]
+if env "${ISOLATED_ENV[@]}" PATH="$IP_FIXTURE_DIR:$PATH" IP_MOCK_SCENARIO=all_fail "$ROOT/home/bin/ip" >/dev/null 2>"$IP_FIXTURE_DIR/stderr"; then
+  printf "home/bin/ip succeeded when all endpoints failed.\n" >&2
+  exit 1
+fi
+[[ "$(<"$IP_FIXTURE_DIR/stderr")" == "unable to determine public IPv4" ]]
+
+log "Checking setup command-line behavior"
+SETUP_CLI_POISON="$CHECK_WORK_DIR/setup-cli-poison"
+# Only main and argument parsing run for real. Every other setup.sh function,
+# and the listed commands, records its name instead, so a setup.sh that
+# ignores its options fails here instead of setting up this Mac, whatever its
+# steps are named. cleanup_sudo stays real because it is the EXIT trap.
+run_setup_cli() {
+  local setup_script="$1"
+  shift
+  env "${ISOLATED_ENV[@]}" zsh -fc '
+    source "$1"
+    POISON_MARKER="$2"
+    shift 2
+    poison() { print -r -- "$1" >>"$POISON_MARKER"; return 97; }
+    for name in brew curl defaults git killall make npm open osascript stow sudo ya \
+      ${(k)functions:#(main|parse_args|usage|cleanup_sudo|poison)}; do
+      functions[$name]="poison $name"
+    done
+    main "$@"
+  ' setup-cli "$setup_script" "$SETUP_CLI_POISON" "$@"
+}
+
+help_status=0
+setup_help="$(run_setup_cli setup.sh --help)" || help_status=$?
+setup_status=0
+run_setup_cli setup.sh --invalid-check-option >/dev/null 2>&1 || setup_status=$?
+[[ ! -e "$SETUP_CLI_POISON" ]] || {
+  printf "setup.sh ran setup steps for --help or an invalid option:\n" >&2
+  sed 's/^/  /' "$SETUP_CLI_POISON" >&2
+  exit 1
+}
+(( help_status == 0 ))
+grep -Fq 'usage:' <<<"$setup_help"
+grep -Fq -- '--update' <<<"$setup_help"
+(( setup_status == 2 )) || {
+  printf "setup.sh returned %d for an invalid option; expected 2.\n" "$setup_status" >&2
+  exit 1
+}
 
 log "Checking Lua syntax"
 lua_files=()
@@ -561,36 +787,157 @@ lua tests/sketchybar_runtime_spec.lua "$ROOT"
 lua tests/app_icons_spec.lua "$ROOT"
 
 log "Checking TOML"
-toml_files=("${(@f)$(repo_files '*.toml')}")
-python3 - "${toml_files[@]}" <<'PY'
+config_files=("${(@f)$(repo_files '*.toml' '*.json' '*.jsonc')}")
+python3 - "${config_files[@]}" <<'PY'
+import json
 import sys
 import tomllib
 from pathlib import Path
 
+JSONC_PATHS = {
+    "home/.config/zed/keymap.json",
+    "home/.config/zed/settings.json",
+}
+
+
+def reject_constant(token: str) -> None:
+    raise ValueError(f"Invalid JSON constant: {token}")
+
+
+def parse_strict_json(text: str) -> object:
+    return json.loads(text, parse_constant=reject_constant)
+
+
+def strip_jsonc(source: str) -> str:
+    out: list[str] = []
+    prev_sig = ""
+    trailing_comma: int | None = None
+    i = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        if ch in " \t\r\n":
+            out.append(ch)
+            i += 1
+        elif ch == "/" and i + 1 < n and source[i + 1] == "/":
+            i += 2
+            while i < n and source[i] not in "\r\n":
+                i += 1
+            out.append(" ")
+        elif ch == "/" and i + 1 < n and source[i + 1] == "*":
+            end = source.find("*/", i + 2)
+            if end == -1:
+                raise ValueError("Unclosed block comment")
+            newlines = source.count("\n", i + 2, end)
+            out.append("\n" * newlines if newlines else " ")
+            i = end + 2
+        elif ch == '"':
+            start = i
+            i += 1
+            closed = False
+            while i < n:
+                c = source[i]
+                if c == "\\":
+                    if i + 1 >= n:
+                        raise ValueError("Unterminated string escape")
+                    i += 2
+                    continue
+                if c == '"':
+                    i += 1
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                raise ValueError("Unterminated string literal")
+            out.append(source[start:i])
+            prev_sig = '"'
+            trailing_comma = None
+        elif ch == ",":
+            out.append(",")
+            if prev_sig not in ("", "{", "[", ":", ","):
+                trailing_comma = len(out) - 1
+            else:
+                trailing_comma = None
+            prev_sig = ","
+            i += 1
+        elif ch in ("}", "]"):
+            if trailing_comma is not None:
+                out[trailing_comma] = " "
+                trailing_comma = None
+            out.append(ch)
+            prev_sig = ch
+            i += 1
+        elif ch in ("{", "[", ":"):
+            out.append(ch)
+            prev_sig = ch
+            trailing_comma = None
+            i += 1
+        else:
+            out.append(ch)
+            prev_sig = "v"
+            trailing_comma = None
+            i += 1
+    return "".join(out)
+
+
+def parse_jsonc(text: str) -> object:
+    return parse_strict_json(strip_jsonc(text))
+
+
+assert parse_jsonc(
+    '{\n  // comment\n  "u": "https://a.b/*x*/", /* block */\n  "v": [1, /* c */],\n}\n'
+) == {"u": "https://a.b/*x*/", "v": [1]}
+for invalid in (
+    "{a:1}",
+    "{'a':1}",
+    "{,}",
+    '{"a":[,]}',
+    '{"a":,}',
+    "[1,,]",
+    "[1/*c*/2]",
+    '{"a": 1 /* unclosed',
+    '"\\',
+):
+    try:
+        parse_jsonc(invalid)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(f"JSONC stripper accepted invalid input: {invalid!r}")
+
+toml_paths: list[tuple[str, Path]] = []
+json_paths: list[tuple[str, Path]] = []
 for name in sys.argv[1:]:
+    if not name:
+        continue
     path = Path(name)
-    if path.is_file():
+    if not path.is_file():
+        continue
+    if path.suffix == ".toml":
+        toml_paths.append((name, path))
+    else:
+        json_paths.append((name, path))
+
+for name, path in toml_paths:
+    try:
         with path.open("rb") as handle:
             tomllib.load(handle)
-PY
+    except Exception as exc:
+        sys.stderr.write(f"{name}: {exc}\n")
+        sys.exit(1)
 
-log "Checking JSON and JSONC"
-json_files=("${(@f)$(repo_files '*.json' '*.jsonc')}")
-node -e '
-const fs = require("fs");
-const { createRequire } = require("module");
-const JSON5 = createRequire(fs.realpathSync(process.argv[1]))("json5");
-for (const file of process.argv.slice(2)) {
-  if (!file || !fs.existsSync(file) || !fs.statSync(file).isFile()) continue;
-  try {
-    JSON5.parse(fs.readFileSync(file, "utf8"));
-  } catch (err) {
-    console.error(`${file}: ${err.message}`);
-    process.exit(1);
-  }
-}
-' "$(command -v json5)" "${json_files[@]}"
-jq empty home/.claude/settings.json home/.config/lockime/rules.json
+print("==> Checking JSON and JSONC", flush=True)
+for name, path in json_paths:
+    try:
+        text = path.read_text(encoding="utf-8")
+        if path.suffix == ".jsonc" or name in JSONC_PATHS:
+            parse_jsonc(text)
+        else:
+            parse_strict_json(text)
+    except Exception as exc:
+        sys.stderr.write(f"{name}: {exc}\n")
+        sys.exit(1)
+PY
 
 log "Checking Brewfile"
 ruby - Brewfile <<'RUBY'
@@ -622,14 +969,17 @@ fi
 codex_local_paths=(config.toml AGENTS.override.md AGENTS.md.bak skills/test/SKILL.md future-state.json)
 for local_path in "${codex_local_paths[@]}"; do
   git check-ignore --no-index -q "home/.codex/$local_path"
-  env "${ISOLATED_ENV[@]}" zsh -c \
-    'source "$1"; load_stow_ignore_patterns && stow_path_is_ignored "$2"' \
-    zsh "$ROOT/setup.sh" ".codex/$local_path"
 done
-env "${ISOLATED_ENV[@]}" zsh -c '
+env "${ISOLATED_ENV[@]}" zsh -fc '
+  set -euo pipefail
   source "$1"
-  load_stow_ignore_patterns && ! stow_path_is_ignored .codex/AGENTS.md
-' zsh "$ROOT/setup.sh"
+  shift
+  load_stow_ignore_patterns
+  ! stow_path_is_ignored .codex/AGENTS.md
+  for local_path in "$@"; do
+    stow_path_is_ignored ".codex/$local_path"
+  done
+' setup-stow-ignore "$ROOT/setup.sh" "${codex_local_paths[@]}"
 
 log "Checking tmux plugin manifest"
 rg -Fxq 'set -g status-left ""' home/.tmux.conf
@@ -712,212 +1062,14 @@ assert_line "$worktree_leaf_plan_lines" "LINK .gemini/config/rules/engineering.m
 log "Checking patch whitespace"
 snapshot_git diff --cached --check HEAD -- :/
 
-if (( RUN_LIVE_CHECKS )); then
-  for command in aerospace brew fc-match fc-scan; do
-    require "$command"
-  done
-
-  source "$ROOT/lib/brew_bundle.zsh"
-  export HOMEBREW_NO_AUTO_UPDATE=1
-  # Missing packages fail the check; merely outdated ones are setup.sh's job.
-  export HOMEBREW_BUNDLE_NO_UPGRADE=1
-
-  typeset -A LIVE_CHECK_PIDS
-
-  (
-    python3 - home/.config/kitty/kitty.conf <<'PY'
-import shlex
-import subprocess
-import sys
-from pathlib import Path
-
-FACE_KEYS = ("font_family", "bold_font", "italic_font", "bold_italic_font")
-MATCH_FORMAT = "%{file}\t%{index}\t%{postscriptname}\t%{family}\n"
-SCAN_FORMAT = "%{index}\t%{postscriptname}\t%{family}\n"
-
-
-def aliases(value: str) -> set[str]:
-    return {item.strip() for item in value.split(",") if item.strip()}
-
-
-def run(command: list[str]) -> str:
-    result = subprocess.run(command, check=True, text=True, capture_output=True)
-    return result.stdout
-
-
-def font_match(pattern: str) -> tuple[str, str, str, str]:
-    file_name, index, postscript_names, families = (
-        run(["fc-match", "-f", MATCH_FORMAT, pattern]).splitlines()[0].split("\t")
-    )
-    return file_name, index, postscript_names, families
-
-
-def scan_confirms(
-    file_name: str, index: str, expected: str, field_number: int
-) -> bool:
-    for line in run(["fc-scan", "-f", SCAN_FORMAT, file_name]).splitlines():
-        fields = line.split("\t")
-        if len(fields) == 3 and fields[0] == index:
-            values = aliases(fields[field_number])
-            if expected in values:
-                return True
-    return False
-
-
-def require_postscript_name(name: str) -> None:
-    file_name, index, postscript_names, _ = font_match(f":postscriptname={name}")
-    if name not in aliases(postscript_names):
-        raise SystemExit(f"Missing PostScript face: {name}")
-    if not scan_confirms(file_name, index, name, 1):
-        raise SystemExit(f"fc-scan did not confirm PostScript face {name!r}")
-
-
-def require_family(name: str) -> None:
-    file_name, index, _, families = font_match(name)
-    if name not in aliases(families):
-        raise SystemExit(f"fontconfig fell back while resolving family {name!r}")
-    if not scan_confirms(file_name, index, name, 2):
-        raise SystemExit(f"fc-scan did not confirm font family {name!r}")
-
-
-faces: dict[str, str] = {}
-symbol_families: set[str] = set()
-for raw_line in Path(sys.argv[1]).read_text().splitlines():
-    tokens = shlex.split(raw_line, comments=True)
-    if not tokens:
-        continue
-    if tokens[0] in FACE_KEYS:
-        faces[tokens[0]] = " ".join(tokens[1:])
-    elif tokens[0] == "symbol_map" and len(tokens) >= 3:
-        symbol_families.add(" ".join(tokens[2:]))
-
-missing = [key for key in FACE_KEYS if not faces.get(key)]
-if missing:
-    raise SystemExit(f"Kitty font settings are missing: {', '.join(missing)}")
-
-for key in FACE_KEYS:
-    configured = faces[key]
-    if not configured.startswith("postscript_name="):
-        raise SystemExit(f"{key} must use postscript_name=: {configured}")
-    require_postscript_name(configured.removeprefix("postscript_name="))
-
-if not symbol_families:
-    raise SystemExit("Kitty configuration has no symbol_map families")
-for family in sorted(symbol_families):
-    require_family(family)
-PY
-  ) >"$CHECK_WORK_DIR/live-kitty-fonts.log" 2>&1 &
-  LIVE_CHECK_PIDS[kitty_fonts]="$!"
-  BACKGROUND_PIDS+=("$!")
-
-  (
-    stderr_file="$CHECK_WORK_DIR/sketchybar-font.stderr"
-    if ! lua - "$ROOT/home/.config/sketchybar/helpers/app_icons.lua" \
-      2>"$stderr_file" <<'LUA'; then
-local icons = dofile(assert(arg[1]))
-local function is_pua(glyph)
-  if type(glyph) ~= "string" or utf8.len(glyph) ~= 1 then return false end
-  local code = utf8.codepoint(glyph)
-  return (code >= 0xE000 and code <= 0xF8FF)
-    or (code >= 0xF0000 and code <= 0xFFFFD)
-    or (code >= 0x100000 and code <= 0x10FFFD)
-end
-assert(type(icons) == "table", "app_icons did not return a table")
-assert(icons.Default ~= ":default:", "Default fell back to :default:")
-assert(is_pua(icons.Default), "Default did not resolve to a PUA codepoint")
-assert(is_pua(icons.Antigravity), "Antigravity did not resolve to a PUA codepoint")
-assert(icons.Antigravity ~= icons.Default, "Antigravity resolved to Default")
-LUA
-      cat "$stderr_file" >&2
-      exit 1
-    fi
-    if [[ -s "$stderr_file" ]]; then
-      printf "app_icons.lua wrote unexpected stderr output:\n" >&2
-      cat "$stderr_file" >&2
-      exit 1
-    fi
-  ) >"$CHECK_WORK_DIR/live-sketchybar-font.log" 2>&1 &
-  LIVE_CHECK_PIDS[sketchybar_font]="$!"
-  BACKGROUND_PIDS+=("$!")
-
-  (
-    # setup.sh's preflight already compares the active config with the
-    # repository copy and runs the strict dry-run reload. It defers both when
-    # AeroSpace is not running, which the live check treats as a failure.
-    # The aerospace CLI needs the real user session, so no ISOLATED_ENV here.
-    # -a: a kitty window opened by AeroSpace runs this check under AeroSpace.
-    pgrep -a -x AeroSpace >/dev/null || {
-      printf "AeroSpace is not running.\n" >&2
-      exit 1
-    }
-    zsh -fc 'source "$1"; preflight_aerospace_config' \
-      setup-aerospace "$ROOT/setup.sh"
-  ) >"$CHECK_WORK_DIR/live-aerospace.log" 2>&1 &
-  LIVE_CHECK_PIDS[aerospace]="$!"
-  BACKGROUND_PIDS+=("$!")
-
-  (
-    installed_tmux_plugins="$HOME/.tmux/plugins"
-    [[ -r "$installed_tmux_plugins/tmux/catppuccin_options_tmux.conf" \
-      && -r "$installed_tmux_plugins/tmux/catppuccin_tmux.conf" ]] || {
-      printf "Installed Catppuccin tmux plugin files are missing: %s\n" \
-        "$installed_tmux_plugins/tmux" >&2
-      exit 1
-    }
-    create_stow_target "$ISOLATED_HOME"
-    (
-      cd "$ISOLATED_TMP"
-      env HOME="$STOW_CONFIG_HOME" LC_ALL=C \
-        stow --dir="$ROOT" --target="$ISOLATED_HOME" home
-    )
-    mkdir -p "$ISOLATED_HOME/.tmux"
-    ln -s "$installed_tmux_plugins" "$ISOLATED_HOME/.tmux/plugins"
-    tmux_config_output="$CHECK_WORK_DIR/tmux-config.out"
-    if ! env "${ISOLATED_ENV[@]}" tmux -S "$TMUX_SOCKET" \
-      -f /dev/null \
-      new-session -d -s dotfiles-check /usr/bin/tail -f /dev/null \
-      >"$tmux_config_output" 2>&1; then
-      sed 's/^/  /' "$tmux_config_output" >&2
-      exit 1
-    fi
-    if ! env "${ISOLATED_ENV[@]}" tmux -S "$TMUX_SOCKET" \
-      source-file "$ISOLATED_HOME/.tmux.conf" \
-      >>"$tmux_config_output" 2>&1; then
-      printf "tmux rejected the configuration:\n" >&2
-      sed 's/^/  /' "$tmux_config_output" >&2
-      exit 1
-    fi
-    [[ ! -s "$tmux_config_output" ]] || {
-      printf "tmux reported configuration diagnostics:\n" >&2
-      sed 's/^/  /' "$tmux_config_output" >&2
-      exit 1
-    }
-    [[ -z "$(env "${ISOLATED_ENV[@]}" tmux -S "$TMUX_SOCKET" show-options -gv status-left)" ]]
-    env "${ISOLATED_ENV[@]}" tmux -S "$TMUX_SOCKET" kill-server
-  ) >"$CHECK_WORK_DIR/live-tmux.log" 2>&1 &
-  LIVE_CHECK_PIDS[tmux]="$!"
-  BACKGROUND_PIDS+=("$!")
-
-  (
-    bundle_cask_skip="$(brew_bundle_cask_skip)"
-    HOMEBREW_BUNDLE_CASK_SKIP="$bundle_cask_skip" \
-      brew bundle check --file="$ROOT/Brewfile" --verbose
-  ) >"$CHECK_WORK_DIR/live-brew-check.log" 2>&1 &
-  LIVE_CHECK_PIDS[brew_check]="$!"
-  BACKGROUND_PIDS+=("$!")
-
-  (
-    brew_check_linkage
-  ) >"$CHECK_WORK_DIR/live-brew-linkage.log" 2>&1 &
-  LIVE_CHECK_PIDS[brew_linkage]="$!"
-  BACKGROUND_PIDS+=("$!")
-
-  (
-    brew_bundle_report_extras "$ROOT/Brewfile"
-  ) >"$CHECK_WORK_DIR/live-brew-cleanup.log" 2>&1 &
-  LIVE_CHECK_PIDS[brew_cleanup]="$!"
-  BACKGROUND_PIDS+=("$!")
+log "Checking setup preflight isolation and conflict behavior"
+setup_preflight_failed=0
+wait "$SETUP_PREFLIGHT_PID" || setup_preflight_failed=1
+if (( setup_preflight_failed )); then
+  cat "$SETUP_PREFLIGHT_LOG" >&2
+  exit 1
 fi
+cat "$SETUP_PREFLIGHT_LOG"
 
 log "Checking shell runtime regression fixtures"
 runtime_spec_failed=0

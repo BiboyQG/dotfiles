@@ -31,7 +31,6 @@ Packages are declared in [Brewfile](../Brewfile); other installers are in [setup
 | Fzf                 | `brew`               | Fuzzy finder                                                                                                        |
 | Fd                  | `brew`               | Fast `find` alternative                                                                                             |
 | Jq                  | `brew`               | JSON processor                                                                                                      |
-| Json5               | `brew`               | JSON5 validator used by `check.sh`                                                                                  |
 | 7zip                | `brew`               | Archive tool (`7zz`)                                                                                                |
 | FFmpeg              | `brew`               | Media toolkit                                                                                                       |
 | ImageMagick         | `brew`               | Image processing tools                                                                                              |
