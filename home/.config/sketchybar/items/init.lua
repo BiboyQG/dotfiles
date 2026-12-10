@@ -1,7 +1,6 @@
-local shell = require("helpers.shell")
-local helper_dir = os.getenv("HOME") .. "/.local/libexec/sketchybar"
-
-if os.execute("test -x " .. shell.quote(helper_dir .. "/menus")) then
+local menus_helper = io.open(os.getenv("HOME") .. "/.local/libexec/sketchybar/menus", "rb")
+if menus_helper then
+  menus_helper:close()
   require("items.apple")
   require("items.menus")
 end

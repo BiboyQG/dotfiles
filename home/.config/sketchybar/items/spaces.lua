@@ -79,13 +79,17 @@ local function parse_workspaces(rows)
   local focused
 
   for _, row in ipairs(rows) do
-    local workspace = row.workspace
-    local display = row["monitor-appkit-nsscreen-screens-id"]
-    display_ids[display] = true
-    if known_workspaces[workspace] then
-      if not displays[workspace] then found = found + 1 end
-      displays[workspace] = display
-      if row["workspace-is-focused"] then focused = workspace end
+    if type(row) == "table" then
+      local workspace = row.workspace
+      local display = row["monitor-appkit-nsscreen-screens-id"]
+      if display ~= nil then
+        display_ids[display] = true
+      end
+      if known_workspaces[workspace] and display ~= nil then
+        if not displays[workspace] then found = found + 1 end
+        displays[workspace] = display
+        if row["workspace-is-focused"] then focused = workspace end
+      end
     end
   end
 
@@ -106,11 +110,14 @@ local function parse_windows(rows)
   end
 
   for _, row in ipairs(rows) do
-    local workspace = row.workspace
-    local app = row["app-name"]
-    if known_workspaces[workspace] and app ~= "" and not seen_apps_by_workspace[workspace][app] then
-      seen_apps_by_workspace[workspace][app] = true
-      table.insert(icons_by_workspace[workspace], app_icons[app] or app_icons.Default)
+    if type(row) == "table" then
+      local workspace = row.workspace
+      local app = row["app-name"]
+      if known_workspaces[workspace] and type(app) == "string" and app ~= ""
+        and not seen_apps_by_workspace[workspace][app] then
+        seen_apps_by_workspace[workspace][app] = true
+        table.insert(icons_by_workspace[workspace], app_icons[app] or app_icons.Default)
+      end
     end
   end
 

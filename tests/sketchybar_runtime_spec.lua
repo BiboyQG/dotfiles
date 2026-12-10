@@ -176,6 +176,7 @@ package.loaded.colors = {
   with_alpha = function(value) return value end,
 }
 package.loaded.icons = {
+  apple = "APPLE",
   switch = { on = "ON", off = "OFF" },
   battery = { _100 = "B100", _75 = "B75", _50 = "B50", _25 = "B25", _0 = "B0", charging = "CHARGING" },
   volume = { _100 = "V100", _66 = "V66", _33 = "V33", _10 = "V10", _0 = "V0" },
@@ -1085,9 +1086,151 @@ local function test_calendar()
   expect(#state.delays == 4 and calendar.set_count == sets + 1, "current minute timer stopped ticking")
 end
 
+local function test_items_init()
+  local item_modules = {
+    "items.apple",
+    "items.menus",
+    "items.spaces",
+    "items.front_app",
+    "items.calendar",
+    "items.widgets.battery",
+    "items.widgets.volume",
+  }
+  local real_open = io.open
+  local real_execute = os.execute
+  local real_path = package.path
+  local expected_menus_path = os.getenv("HOME") .. "/.local/libexec/sketchybar/menus"
+
+  local function reset_item_modules()
+    for _, name in ipairs(item_modules) do
+      package.loaded[name] = nil
+    end
+  end
+
+  local ok, err = pcall(function()
+    package.path = sketchybar_root .. "/?.lua;" .. sketchybar_root .. "/?/init.lua;" .. real_path
+    os.execute = function()
+      error("items/init.lua forked a shell via os.execute")
+    end
+
+    local closed = false
+    local opened_mode
+    io.open = function(path, mode)
+      if path == expected_menus_path then
+        opened_mode = mode
+        return {
+          close = function() closed = true end,
+        }
+      end
+      return real_open(path, mode)
+    end
+    reset_item_modules()
+    local sbar, state = fake_sbar()
+    sbar.begin_config()
+    dofile(sketchybar_root .. "/items/init.lua")
+    sbar.end_config()
+    expect(opened_mode == "rb", "items/init.lua did not probe menus helper in rb mode")
+    expect(closed, "items/init.lua did not close the menus file handle")
+    expect(state.objects["menu.1"] ~= nil, "items/init.lua skipped menus when helper exists")
+    expect(
+      find_object(state, function(object)
+        return object.properties.click_script == "$HOME/.local/libexec/sketchybar/menus -s 0"
+      end) ~= nil,
+      "items/init.lua skipped apple item when helper exists"
+    )
+    expect(state.objects["space.1"] ~= nil and state.objects["front_app"] ~= nil, "items/init.lua missed core items")
+
+    io.open = function(path, mode)
+      if path == expected_menus_path then return nil end
+      return real_open(path, mode)
+    end
+    reset_item_modules()
+    sbar, state = fake_sbar()
+    sbar.begin_config()
+    dofile(sketchybar_root .. "/items/init.lua")
+    sbar.end_config()
+    expect(state.objects["menu.1"] == nil, "items/init.lua loaded menus when helper is absent")
+    expect(
+      find_object(state, function(object)
+        return object.properties.click_script == "$HOME/.local/libexec/sketchybar/menus -s 0"
+      end) == nil,
+      "items/init.lua loaded apple item when helper is absent"
+    )
+    expect(state.objects["space.1"] ~= nil and state.objects["front_app"] ~= nil, "items/init.lua missed core items without menus")
+  end)
+
+  reset_item_modules()
+  io.open = real_open
+  os.execute = real_execute
+  package.path = real_path
+  if not ok then error(err, 0) end
+end
+
+local function test_spaces_nil_fields_do_not_deadlock()
+  local _, state = fake_sbar()
+  dofile(sketchybar_root .. "/items/spaces.lua")
+
+  local missing_display_startup = workspace_rows(true, "2")
+  missing_display_startup[4]["monitor-appkit-nsscreen-screens-id"] = nil
+  table.insert(missing_display_startup, "malformed-row")
+
+  state.emit("forced")
+  complete_full(state, missing_display_startup, { { workspace = "1", ["app-name"] = "Safari" } })
+  expect(#state.delays == 1 and state.delay_seconds[1] == 1, "nil display at startup did not schedule a retry")
+
+  state.delays[1]()
+  expect(#state.execs == 4, "nil display at startup stranded full_refresh_running")
+  complete_full(state, workspace_rows(true, "2"), {
+    "malformed-window-row",
+    { workspace = "1" },
+    { workspace = "1", ["app-name"] = "" },
+    { workspace = "1", ["app-name"] = "Safari" },
+  })
+  expect(state.objects["space.1"].properties.label.string == "S", "nil app-name broke valid window icons")
+  expect(state.objects["space.2"].properties.icon.highlight == true, "recovery after nil startup display failed")
+
+  -- A transient nil display while another full refresh is queued must preserve
+  -- last-good state, finish cleanly, and flush the queued refresh immediately.
+  local missing_display_cached = workspace_rows(false, "3")
+  missing_display_cached[7]["monitor-appkit-nsscreen-screens-id"] = nil
+  local before_transient = #state.execs
+  state.emit("display_change")
+  state.emit("forced")
+  expect(#state.execs == before_transient + 2, "overlapping full refresh did not wait in queue")
+  complete_full(state, missing_display_cached, { { workspace = "1", ["app-name"] = "kitty" } })
+  expect(state.objects["space.1"].properties.display == 1, "nil display overwrote last-good display")
+  expect(state.objects["space.1"].properties.label.string == "S", "nil display applied partial windows")
+  expect(#state.execs == before_transient + 4, "transient nil display deadlocked queued forced refresh")
+
+  complete_full(state, workspace_rows(false, "3"), {
+    { workspace = "1" },
+    { workspace = "1", ["app-name"] = "kitty" },
+  })
+  expect(state.objects["space.1"].properties.display == 2, "flushed forced refresh did not update display")
+  expect(state.objects["space.1"].properties.label.string == "K", "flushed forced refresh did not update icons")
+  expect(state.objects["space.3"].properties.icon.highlight == true, "flushed forced refresh did not update focus")
+
+  local before_windows_only = #state.execs
+  state.emit("aerospace_windows_change")
+  expect(#state.execs == before_windows_only + 1, "windows-only refresh did not start")
+  complete_windows(state, {
+    { workspace = "3" },
+    { workspace = "3", ["app-name"] = "Arc" },
+  })
+  expect(state.objects["space.3"].properties.label.string == "A", "windows-only refresh failed around nil app-name")
+
+  local before_final_forced = #state.execs
+  state.emit("forced")
+  expect(#state.execs == before_final_forced + 2, "nil app-name in windows-only refresh deadlocked subsequent forced refresh")
+  complete_full(state, workspace_rows(true, "3"), { { workspace = "3", ["app-name"] = "Arc" } })
+  expect(state.begin_configs == state.end_configs and state.config_depth == 0, "unbalanced config transactions after nil-field recovery")
+end
+
+test_items_init()
 test_spaces()
 test_space_visibility()
 test_spaces_startup_retry()
+test_spaces_nil_fields_do_not_deadlock()
 test_menus()
 test_focus_refresh()
 test_space_batching_and_minimal_sets()
