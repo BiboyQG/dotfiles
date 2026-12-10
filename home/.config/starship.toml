@@ -22,8 +22,8 @@ right_format = """
 $status\
 $cmd_duration\
 $jobs\
-$direnv\
-$env_var\
+${env_var.DIRENV_DIR}\
+${env_var.YAZI_LEVEL}\
 $python\
 $conda"""
 
@@ -118,14 +118,10 @@ style = "peach"
 number_threshold = 1
 format = " [$symbol$number]($style)"
 
-[direnv]
-disabled = false
+[env_var.DIRENV_DIR]
 symbol = "󰀫 "
 style = "yellow"
-format = " [$symbol$allowed]($style)"
-allowed_msg = "env"
-not_allowed_msg = "blocked"
-denied_msg = "denied"
+format = " [${symbol}env]($style)"
 
 [env_var.YAZI_LEVEL]
 symbol = "󰇥 "
