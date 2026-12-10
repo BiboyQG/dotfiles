@@ -5,8 +5,11 @@ DOTFILES_DIR="${0:A:h}"
 source "$DOTFILES_DIR/lib/brew_bundle.zsh"
 source "$DOTFILES_DIR/lib/zinit_update.zsh"
 SKIPPED=()
+SKIP_LOG_FILE=""
 CAN_SUDO=0
 SUDO_KEEPALIVE_PID=""
+INSTALLER_PIDS=()
+INSTALLER_WORK_DIR=""
 APPLY_SYSTEM_DEFAULTS=1
 UPDATE_LOCKS=0
 NEEDS_XCODE_LICENSE=0
@@ -29,6 +32,9 @@ warn() {
 
 skip() {
   SKIPPED+=("$*")
+  if [[ -n "$SKIP_LOG_FILE" ]]; then
+    print -r -- "$*" >>"$SKIP_LOG_FILE"
+  fi
   warn "$*"
 }
 
@@ -119,7 +125,54 @@ ensure_sudo() {
 }
 
 cleanup_sudo() {
-  [[ -n "$SUDO_KEEPALIVE_PID" ]] && kill "$SUDO_KEEPALIVE_PID" >/dev/null 2>&1 || true
+  if [[ -n "$SUDO_KEEPALIVE_PID" ]]; then
+    kill "$SUDO_KEEPALIVE_PID" >/dev/null 2>&1 || true
+  fi
+  if (( ${#INSTALLER_PIDS[@]} )); then
+    local descendants pid
+    descendants="$(
+      command ps -ax -o pid=,ppid= 2>/dev/null | command awk -v roots="${INSTALLER_PIDS[*]}" '
+        BEGIN {
+          n = split(roots, r, " ")
+          for (i = 1; i <= n; i++) if (r[i] != "") target[r[i]] = 1
+        }
+        {
+          pid = $1 + 0
+          ppid = $2 + 0
+          parent[pid] = ppid
+          pids[++count] = pid
+        }
+        END {
+          changed = 1
+          while (changed) {
+            changed = 0
+            for (i = 1; i <= count; i++) {
+              p = pids[i]
+              if (!target[p] && target[parent[p]]) {
+                target[p] = 1
+                changed = 1
+              }
+            }
+          }
+          for (i = 1; i <= count; i++) {
+            p = pids[i]
+            if (target[p]) print p
+          }
+        }
+      '
+    )" || descendants=""
+    for pid in "${INSTALLER_PIDS[@]}" ${=descendants}; do
+      kill "$pid" >/dev/null 2>&1 || true
+    done
+    for pid in "${INSTALLER_PIDS[@]}"; do
+      wait "$pid" 2>/dev/null || true
+    done
+    INSTALLER_PIDS=()
+  fi
+  if [[ -n "$INSTALLER_WORK_DIR" ]]; then
+    command rm -rf -- "$INSTALLER_WORK_DIR"
+    INSTALLER_WORK_DIR=""
+  fi
 }
 
 # zsh skips the EXIT trap when a signal kills the script.
@@ -210,31 +263,26 @@ preflight_existing_git_checkouts() {
 }
 
 declared_brew_taps() {
-  HOMEBREW_NO_AUTO_UPDATE=1 \
-    /opt/homebrew/bin/brew bundle list --tap --file="$DOTFILES_DIR/Brewfile"
+  brew_bundle_taps "$DOTFILES_DIR/Brewfile"
 }
 
 preflight_brew_taps() {
-  [[ -x /opt/homebrew/bin/brew ]] || return 0
+  local taps_root="${1:-/opt/homebrew/Library/Taps}"
 
   log "Checking existing Homebrew taps"
-  local output repo_output tap
-  local -a taps tap_dirs
-  local index
+  local output tap owner repo
+  local -a taps
   output="$(declared_brew_taps)" || return 1
   taps=("${(@f)output}")
   taps=("${(@)taps:#}")
-  (( ${#taps[@]} )) || return 0
-  repo_output="$(HOMEBREW_NO_AUTO_UPDATE=1 /opt/homebrew/bin/brew --repository "${taps[@]}")" || return 1
-  tap_dirs=("${(@f)repo_output}")
-  tap_dirs=("${(@)tap_dirs:#}")
-  if (( ${#tap_dirs[@]} != ${#taps[@]} )); then
-    printf "Expected %d Homebrew tap paths, got %d.\n" "${#taps[@]}" "${#tap_dirs[@]}" >&2
-    return 1
-  fi
-  for (( index = 1; index <= ${#taps[@]}; index++ )); do
-    tap="${taps[index]}"
-    preflight_github_checkout "${tap%%/*}/homebrew-${tap#*/}" "${tap_dirs[index]}" || return 1
+  for tap in "${taps[@]}"; do
+    owner="${tap%%/*}"
+    repo="${tap#*/}"
+    if [[ "${(L)repo}" == homebrew-* ]]; then
+      repo="${repo#*-}"
+    fi
+    preflight_github_checkout "$owner/homebrew-$repo" \
+      "$taps_root/${(L)owner}/homebrew-${(L)repo}" || return 1
   done
 }
 
@@ -784,7 +832,8 @@ install_zsh_plugins() {
     printf "Zinit update failed verification; see %s\n" "$update_log" >&2
     return 1
   fi
-  zsh -fc 'source "$1"; zinit cclear' zsh "$zinit_dir/zinit.zsh" </dev/null
+  zsh -fc 'source "$1"; zinit cclear && zinit creinstall -q zsh-users/zsh-completions && rm -f -- "$HOME"/.zcompdump*(N)' \
+    zsh "$zinit_dir/zinit.zsh" </dev/null
 }
 
 install_yazi_flavor() {
@@ -834,13 +883,21 @@ install_zed_cli() {
 
 install_sketchybar_helpers() {
   local helper_bin_dir="$HOME/.local/libexec/sketchybar"
+  local menus_dir="$DOTFILES_DIR/home/.config/sketchybar/helpers/menus"
   local build_dir
-  build_dir="$(mktemp -d)"
 
   mkdir -p "$helper_bin_dir"
   rm -f -- "$helper_bin_dir/cpu_load" "$helper_bin_dir/network_load"
+  if [[ -x "$helper_bin_dir/menus" \
+    && "$helper_bin_dir/menus" -nt "$menus_dir/menus.c" \
+    && "$helper_bin_dir/menus" -nt "$menus_dir/makefile" \
+    && "$helper_bin_dir/menus" -nt "$menus_dir/../common.mk" ]]; then
+    info "SketchyBar menu helper already up to date"
+    return 0
+  fi
 
-  if make -C "$DOTFILES_DIR/home/.config/sketchybar/helpers/menus" BINDIR="$build_dir"; then
+  build_dir="$(mktemp -d)"
+  if make -C "$menus_dir" BINDIR="$build_dir"; then
     /usr/bin/install -m 755 "$build_dir/menus" "$helper_bin_dir/menus"
   else
     rm -f -- "$helper_bin_dir/menus"
@@ -1078,6 +1135,58 @@ print_summary() {
   fi
 }
 
+install_zsh_stack() {
+  install_zinit
+  install_zsh_plugins
+}
+
+run_parallel_installers() {
+  mkdir -p "$HOME/.local/bin"
+  INSTALLER_WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-installers.XXXXXX")"
+  INSTALLER_PIDS=()
+
+  local -a steps=(
+    install_claude_cli
+    install_codex_cli
+    install_agy_cli
+    install_zsh_stack
+    install_kitty
+    install_zed_cli
+    install_sketchybar_assets
+    install_tmux_plugins
+    install_yazi_flavor
+  )
+  local index=0 step
+  for step in "${steps[@]}"; do
+    index=$(( index + 1 ))
+    (
+      SKIP_LOG_FILE="$INSTALLER_WORK_DIR/$index.skip"
+      "$step"
+    ) >"$INSTALLER_WORK_DIR/$index.log" 2>&1 &
+    INSTALLER_PIDS+=("$!")
+  done
+
+  local installer_status=0 job_status skipped_item
+  for (( index = 1; index <= ${#INSTALLER_PIDS[@]}; index++ )); do
+    job_status=0
+    wait "${INSTALLER_PIDS[index]}" || job_status=$?
+    if (( job_status != 0 && installer_status == 0 )); then
+      installer_status=$job_status
+    fi
+    cat "$INSTALLER_WORK_DIR/$index.log"
+    if [[ -s "$INSTALLER_WORK_DIR/$index.skip" ]]; then
+      while IFS= read -r skipped_item || [[ -n "$skipped_item" ]]; do
+        SKIPPED+=("$skipped_item")
+      done <"$INSTALLER_WORK_DIR/$index.skip"
+    fi
+  done
+
+  INSTALLER_PIDS=()
+  command rm -rf -- "$INSTALLER_WORK_DIR"
+  INSTALLER_WORK_DIR=""
+  return "$installer_status"
+}
+
 main() {
   parse_args "$@"
   preflight_setup
@@ -1093,16 +1202,7 @@ main() {
   install_homebrew
   install_brew_packages
   link_dotfiles
-  install_claude_cli
-  install_codex_cli
-  install_agy_cli
-  install_zinit
-  install_zsh_plugins
-  install_kitty
-  install_zed_cli
-  install_sketchybar_assets
-  install_tmux_plugins
-  install_yazi_flavor
+  run_parallel_installers
   local exit_code=0
   restart_services || exit_code=1
   print_summary "$exit_code"

@@ -227,4 +227,178 @@ install_brew_packages
         "  /opt/homebrew/opt/llhttp/lib/libllhttp.9.4.dylib (llhttp)\n"
     ), broken_result
 
+    taps_script = '''
+set -euo pipefail
+source "$1/lib/brew_bundle.zsh"
+taps="$(brew_bundle_taps "$2")"
+print -r -- "$taps"
+'''
+    repo_taps = subprocess.run(
+        ["zsh", "-dfc", taps_script, "brew-fixture", str(ROOT), str(ROOT / "Brewfile")],
+        env=dict(os.environ, PATH=f"{work}:/usr/bin:/bin"),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert repo_taps.stderr == "", repo_taps
+    assert repo_taps.stdout.splitlines() == [
+        "felixkratz/formulae",
+        "nikitabobko/tap",
+        "abue-ammar/tinycast",
+        "phibrowser/tap",
+        "oomol-lab/tap",
+    ], repo_taps.stdout
+
+    fixture_brewfile = work / "tap-cases.Brewfile"
+    tap_cases = (
+        (
+            "valid mixed tap forms",
+            'tap "alice/tools"\n'
+            'tap "bob/homebrew-utils", "https://github.com/bob/homebrew-utils.git"\n'
+            'tap "UpperOrg/Homebrew-MixedCase"\n'
+            'brew "git"\n'
+            'brew "alice/tools/helper", trusted: true\n'
+            'cask "bob/utils/app", trusted: true\n'
+            'cask "upperorg/mixedcase/gui", trusted: true\n',
+            True,
+            ["alice/tools", "bob/homebrew-utils", "UpperOrg/Homebrew-MixedCase"],
+            "",
+        ),
+        (
+            "undeclared brew tap",
+            'tap "alice/tools"\nbrew "missing/tap/pkg", trusted: true\n',
+            False,
+            [],
+            "Brewfile entries with undeclared taps: brew missing/tap/pkg",
+        ),
+        (
+            "undeclared cask tap",
+            'tap "alice/tools"\ncask "missing/tap/app", trusted: true\n',
+            False,
+            [],
+            "Brewfile entries with undeclared taps: cask missing/tap/app",
+        ),
+        (
+            "missing trusted true",
+            'tap "alice/tools"\n'
+            'brew "alice/tools/pkg"\n'
+            'cask "alice/tools/app", trusted: false\n',
+            False,
+            [],
+            "Tap-qualified Brewfile entries missing trusted: true: "
+            "brew alice/tools/pkg, cask alice/tools/app",
+        ),
+        (
+            "invalid tap format",
+            'tap "invalid-single-segment"\n',
+            False,
+            [],
+            "Invalid Brewfile tap name: invalid-single-segment",
+        ),
+    )
+    for name, content, should_pass, expected_lines, expected_err in tap_cases:
+        fixture_brewfile.write_text(content)
+        tap_res = subprocess.run(
+            ["zsh", "-dfc", taps_script, "brew-fixture", str(ROOT), str(fixture_brewfile)],
+            env=dict(os.environ, PATH=f"{work}:/usr/bin:/bin"),
+            text=True,
+            capture_output=True,
+        )
+        assert (tap_res.returncode == 0) == should_pass, (name, tap_res)
+        if should_pass:
+            assert tap_res.stdout.splitlines() == expected_lines, (name, tap_res)
+            assert tap_res.stderr == "", (name, tap_res)
+        else:
+            assert tap_res.stdout == "", (name, tap_res)
+            assert expected_err in tap_res.stderr, (name, tap_res)
+
+    # Verify preflight_brew_taps resolves user/repo, user/homebrew-repo, and
+    # uppercase owner/repo checkouts directly without spawning brew.
+    tap_dotfiles = work / "tap-dotfiles"
+    tap_dotfiles.mkdir()
+    (tap_dotfiles / "Brewfile").write_text(
+        'tap "alice/tools"\n'
+        'tap "bob/homebrew-utils"\n'
+        'tap "UpperOrg/Homebrew-MixedCase"\n'
+    )
+    taps_root = work / "Taps"
+    git_env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+    for rel_dir, origin_url in (
+        ("alice/homebrew-tools", "https://github.com/alice/homebrew-tools.git"),
+        ("bob/homebrew-utils", "https://github.com/bob/homebrew-utils.git"),
+        ("upperorg/homebrew-mixedcase", "https://github.com/upperorg/homebrew-mixedcase.git"),
+    ):
+        checkout = taps_root / rel_dir
+        checkout.mkdir(parents=True)
+        subprocess.run(["git", "-C", str(checkout), "init", "-q"], env=git_env, check=True)
+        subprocess.run(
+            ["git", "-C", str(checkout), "remote", "add", "origin", origin_url],
+            env=git_env,
+            check=True,
+        )
+
+    preflight_taps_script = '''
+set -euo pipefail
+source "$1/setup.sh"
+brew() { exit 96; }
+DOTFILES_DIR="$2"
+preflight_brew_taps "$3"
+'''
+    brew_calls.write_text("")
+    preflight_env = dict(
+        git_env,
+        PATH=f"{work}:/usr/bin:/bin",
+        FIXTURE_BREW_CALLS=str(brew_calls),
+    )
+    ok_preflight = subprocess.run(
+        [
+            "zsh",
+            "-dfc",
+            preflight_taps_script,
+            "brew-fixture",
+            str(ROOT),
+            str(tap_dotfiles),
+            str(taps_root),
+        ],
+        env=preflight_env,
+        text=True,
+        capture_output=True,
+    )
+    assert ok_preflight.returncode == 0, ok_preflight
+    assert brew_calls.read_text() == "", brew_calls.read_text()
+
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(taps_root / "upperorg/homebrew-mixedcase"),
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/wrong/repo.git",
+        ],
+        env=git_env,
+        check=True,
+    )
+    bad_preflight = subprocess.run(
+        [
+            "zsh",
+            "-dfc",
+            preflight_taps_script,
+            "brew-fixture",
+            str(ROOT),
+            str(tap_dotfiles),
+            str(taps_root),
+        ],
+        env=preflight_env,
+        text=True,
+        capture_output=True,
+    )
+    assert bad_preflight.returncode == 1, bad_preflight
+    assert (
+        "Unexpected origin for Git checkout UpperOrg/homebrew-MixedCase"
+        in bad_preflight.stderr
+    ), bad_preflight
+    assert brew_calls.read_text() == "", brew_calls.read_text()
+
     print("Homebrew cask skip, cleanup audit, and linkage guard fixtures passed.")

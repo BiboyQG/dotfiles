@@ -1,3 +1,37 @@
+brew_bundle_taps() {
+  local brewfile="$1"
+  ruby - "$brewfile" <<'RUBY'
+taps = []
+undeclared_taps = []
+untrusted = []
+dsl = Object.new
+dsl.define_singleton_method(:tap) do |name, *_args, **_opts|
+  parts = name.to_s.split("/", -1)
+  if parts.length != 2 || parts.any?(&:empty?)
+    abort "Invalid Brewfile tap name: #{name}"
+  end
+  taps << name unless taps.include?(name)
+end
+check_entry = lambda do |kind, name, **opts|
+  parts = name.to_s.split("/")
+  next unless parts.length == 3
+  normalized = "#{parts[0].downcase}/#{parts[1].downcase.delete_prefix('homebrew-')}"
+  declared = taps.any? do |entry|
+    owner, repo = entry.split("/", 2)
+    "#{owner.downcase}/#{repo.downcase.delete_prefix('homebrew-')}" == normalized
+  end
+  undeclared_taps << "#{kind} #{name}" unless declared
+  untrusted << "#{kind} #{name}" unless opts[:trusted] == true
+end
+dsl.define_singleton_method(:brew) { |name, **opts| check_entry.call(:brew, name, **opts) }
+dsl.define_singleton_method(:cask) { |name, **opts| check_entry.call(:cask, name, **opts) }
+dsl.instance_eval(File.read(ARGV[0]), ARGV[0])
+abort "Brewfile entries with undeclared taps: #{undeclared_taps.join(', ')}" unless undeclared_taps.empty?
+abort "Tap-qualified Brewfile entries missing trusted: true: #{untrusted.join(', ')}" unless untrusted.empty?
+taps.each { |name| puts name }
+RUBY
+}
+
 brew_bundle_cask_skip() {
   local apps_dir="${1:-/Applications}"
   local -aU skip=(${=HOMEBREW_BUNDLE_CASK_SKIP:-})
