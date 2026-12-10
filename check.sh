@@ -632,9 +632,9 @@ env "${ISOLATED_ENV[@]}" zsh -c '
 ' zsh "$ROOT/setup.sh"
 
 log "Checking tmux plugin manifest"
-rg -Fxq 'source-file ~/.config/tmux/plugins.conf' home/.tmux.conf
 rg -Fxq 'set -g status-left ""' home/.tmux.conf
-rg -Fxq "run '~/.tmux/plugins/tmux/catppuccin.tmux'" home/.tmux.conf
+rg -Fxq 'source-file ~/.tmux/plugins/tmux/catppuccin_options_tmux.conf' home/.tmux.conf
+rg -Fxq 'source-file ~/.tmux/plugins/tmux/catppuccin_tmux.conf' home/.tmux.conf
 if rg -q '^[[:space:]]*set -g @plugin' home/.tmux.conf; then
   printf "tmux plugins must be declared only in plugins.conf.\n" >&2
   exit 1
@@ -858,9 +858,10 @@ LUA
 
   (
     installed_tmux_plugins="$HOME/.tmux/plugins"
-    [[ -x "$installed_tmux_plugins/tmux/catppuccin.tmux" ]] || {
-      printf "Installed Catppuccin tmux plugin is missing or not executable: %s\n" \
-        "$installed_tmux_plugins/tmux/catppuccin.tmux" >&2
+    [[ -r "$installed_tmux_plugins/tmux/catppuccin_options_tmux.conf" \
+      && -r "$installed_tmux_plugins/tmux/catppuccin_tmux.conf" ]] || {
+      printf "Installed Catppuccin tmux plugin files are missing: %s\n" \
+        "$installed_tmux_plugins/tmux" >&2
       exit 1
     }
     create_stow_target "$ISOLATED_HOME"
