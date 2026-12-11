@@ -445,6 +445,7 @@ mkdir -p \
   "$SETUP_FIXTURE_SOURCE/home/.config/zed" \
   "$SETUP_FIXTURE_SOURCE/home/.config/preflight-boundary" \
   "$SETUP_FIXTURE_SOURCE/home/.gemini/config/rules" \
+  "$SETUP_FIXTURE_SOURCE/home/.gemini/config/skills/dual-review" \
   "$SETUP_FIXTURE_HOME/.config/preflight-boundary" \
   "$SETUP_FIXTURE_TMP" \
   "$SETUP_SNAPSHOT_DIR"
@@ -1359,6 +1360,7 @@ assert_line "$worktree_leaf_plan_lines" "LINK .codex/AGENTS.md"
 assert_line "$worktree_leaf_plan_lines" "LINK .config/zed/keymap.json"
 assert_line "$worktree_leaf_plan_lines" "LINK .config/zed/settings.json"
 assert_line "$worktree_leaf_plan_lines" "LINK .gemini/config/rules/engineering.md"
+assert_line "$worktree_leaf_plan_lines" "LINK .gemini/config/skills/dual-review/SKILL.md"
 
 log "Checking patch whitespace"
 snapshot_git diff --cached --check HEAD -- :/
