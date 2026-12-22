@@ -1,4 +1,16 @@
 {
+  "cli_default_open_behavior": "existing_window",
+  "ssh_connections": [
+    {
+      "host": "cosmos",
+      "args": [],
+      "projects": [
+        {
+          "paths": ["/sdsc/scc/uic462/bchi"],
+        },
+      ],
+    },
+  ],
   "vim_mode": true,
   "show_edit_predictions": false,
   "autosave": {
