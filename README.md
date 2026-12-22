@@ -10,8 +10,9 @@ A Zsh, Starship, Kitty, and tmux environment with AeroSpace window management, S
 
 ```sh
 xcode-select --install   # once, if the Command Line Tools are missing
-git clone git@github.com:BiboyQG/dotfiles.git
-cd dotfiles
+mkdir -p ~/workspace
+git clone git@github.com:BiboyQG/dotfiles.git ~/workspace/dotfiles
+cd ~/workspace/dotfiles
 zsh setup.sh --skip-system-defaults
 ```
 

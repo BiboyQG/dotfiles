@@ -33,6 +33,7 @@ brew "lua"
 brew "switchaudio-osx"
 brew "felixkratz/formulae/sketchybar", trusted: true
 brew "tmux"
+brew "syncthing"
 
 cask "pearcleaner"
 cask "font-jetbrains-mono"

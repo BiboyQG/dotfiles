@@ -42,7 +42,7 @@ Git settings are tracked in [`home/.config/git/config`](../home/.config/git/conf
 
 ### Agent instructions
 
-Because setup runs `stow --no-folding`, every deployed directory stays a real directory and only individual files are symlinked: [`home/.codex/AGENTS.md`](../home/.codex/AGENTS.md) into `~/.codex`, [`home/.claude/CLAUDE.md`](../home/.claude/CLAUDE.md) and [`home/.claude/settings.json`](../home/.claude/settings.json) into `~/.claude`, each skill in [`home/.claude/skills/`](../home/.claude/skills/) into `~/.claude/skills`, each rule in [`home/.gemini/config/rules/`](../home/.gemini/config/rules/) into `~/.gemini/config/rules`, and each skill in [`home/.gemini/config/skills/`](../home/.gemini/config/skills/) into `~/.gemini/config/skills`. Other files in those directories stay machine-local. Start a new agent session after editing them.
+Because setup runs `stow --no-folding`, every deployed directory stays a real directory and only individual files are symlinked: [`home/.codex/AGENTS.md`](../home/.codex/AGENTS.md) into `~/.codex`, [`home/.claude/settings.json`](../home/.claude/settings.json) into `~/.claude`, each skill in [`home/.claude/skills/`](../home/.claude/skills/) into `~/.claude/skills`, each rule in [`home/.gemini/config/rules/`](../home/.gemini/config/rules/) into `~/.gemini/config/rules`, and each skill in [`home/.gemini/config/skills/`](../home/.gemini/config/skills/) into `~/.gemini/config/skills`. Other files in those directories stay machine-local. Start a new agent session after editing them.
 
 ## Validate changes
 

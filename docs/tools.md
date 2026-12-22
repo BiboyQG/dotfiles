@@ -46,6 +46,7 @@ Packages are declared in [Brewfile](../Brewfile); other installers are in [setup
 | Pearcleaner         | `brew --cask`        | App uninstaller + leftover cleanup                                                                                  |
 | Fonts               | `brew --cask`        | JetBrains Mono, Monaspace, Maple Mono CN, Symbols Nerd Font, SketchyBar app font, SF Mono, SF Pro                   |
 | Uv                  | `brew`               | Python package/venv manager                                                                                         |
+| Syncthing           | `brew`               | Continuous file synchronization across Macs (`~/workspace/personal`)                                                |
 | Zed                 | `brew --cask`        | Native GUI and SSH remote code editor (`zed` CLI linked into `~/.local/bin` when Homebrew's `zed` CLI is absent)    |
 | Phi                 | `brew --cask`        | Browser used by the AeroSpace shortcut                                                                              |
 | Mos                 | `brew --cask`        | Smooth mouse-wheel scrolling (Mac Studio only)                                                                      |

@@ -5,10 +5,7 @@
     "sessionUrl": false
   },
   "permissions": {
-    "defaultMode": "bypassPermissions",
-    "deny": [
-      "Read(**/personal/*/private/**)"
-    ]
+    "defaultMode": "bypassPermissions"
   },
   "model": "opus",
   "enableWorkflows": true,
