@@ -1,0 +1,1153 @@
+#!/usr/bin/env python3
+"""Synchronize managed ~/workspace metadata, Git checkouts, and deletions across Macs."""
+from __future__ import annotations
+
+import argparse
+import base64
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shlex
+import socket
+import subprocess
+import sys
+
+DEFAULT_HOST = "biboy@192.168.0.134"
+DEFAULT_REMOTE_WORKSPACE = "~/workspace"
+MAX_METADATA_FILE_BYTES = 16 * 1024 * 1024
+
+ROOT_METADATA_FILES = (
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".ignore",
+    "personal/.stignore",
+)
+DIRECT_MANAGED_REPOS = (
+    "dotfiles",
+    "personal/banghao/cv",
+    "personal/banghao/self-introduction",
+)
+STUDIO_ONLY_REL_PATHS = frozenset({
+    "projects/refs",
+    "research/spreadsheet-rl/SheetArena/spreadsheet-crawler-builder",
+    "research/spreadsheet-rl/SheetArena/data",
+    "research/spreadsheet-rl/SheetArena/domain-analysis",
+    "research/spreadsheet-rl/SheetArena/outputs",
+    "research/spreadsheet-rl/SheetArena/rl-analysis",
+    "research/spreadsheet-rl/SheetArena/trajectories",
+    "research/spreadsheet-rl/SheetArena/visualization",
+    "research/syspilot/runs",
+})
+HEAVY_OR_CACHE_DIRS = frozenset({
+    "runs",
+    "data",
+    "trajectories",
+    "outputs",
+    "wandb",
+    "logs",
+    "node_modules",
+    "__pycache__",
+})
+GITHUB_HTTPS_RE = re.compile(r"^https://github\.com/([^/]+/[^/]+?)(?:\.git)?/?$")
+GITHUB_ORIGIN_RE = re.compile(
+    r"^(?:https?://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+?)(?:\.git)?/?$"
+)
+
+
+@dataclass(frozen=True)
+class Config:
+    workspace: Path
+    host: str
+    remote_workspace: str
+    dry_run: bool
+    fetch: bool
+    force_prune: bool
+
+
+@dataclass(frozen=True)
+class MetadataFile:
+    rel: str
+    path: Path
+    sha256: str
+    mode: int
+
+
+@dataclass(frozen=True)
+class LocalRepo:
+    rel: str
+    path: Path
+    origin: str
+    branch: str
+    head: str
+    upstream: str
+    ahead: int
+    behind: int
+    dirty: bool
+    unpushed: bool
+
+
+@dataclass(frozen=True)
+class LocalPlan:
+    metadata_files: dict[str, MetadataFile]
+    mirrored_doc_dirs: tuple[str, ...]
+    repos: dict[str, LocalRepo]
+    local_existing: tuple[str, ...]
+    local_containers: tuple[str, ...]
+    skipped_local: tuple[tuple[str, str], ...]
+
+
+REMOTE_WORKER = r"""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import socket
+import subprocess
+import sys
+
+DIRECT_REPOS = ("dotfiles", "personal/banghao/cv", "personal/banghao/self-introduction")
+HEAVY_DIRS = {"runs", "data", "trajectories", "outputs", "wandb", "logs", "node_modules", "__pycache__"}
+SKIP_INSIDE_GIT_DIRS = {
+    ".git",
+    ".venv",
+    "venv",
+    "node_modules",
+    "__pycache__",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+}
+MAX_METADATA_BYTES = 16 * 1024 * 1024
+
+
+def git_out(repo: Path, *args: str) -> tuple[int, str]:
+    res = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        text=True,
+        capture_output=True,
+    )
+    return res.returncode, res.stdout.strip()
+
+
+def inspect_git(repo: Path, local_head: str = "") -> dict[str, object]:
+    rc_o, origin = git_out(repo, "config", "--get", "remote.origin.url")
+    if rc_o != 0:
+        origin = ""
+    rc_b, branch = git_out(repo, "symbolic-ref", "--short", "-q", "HEAD")
+    if rc_b != 0:
+        branch = ""
+    rc_h, head = git_out(repo, "rev-parse", "--verify", "-q", "HEAD")
+    if rc_h != 0:
+        head = ""
+    rc_s, status = git_out(
+        repo,
+        "status",
+        "--porcelain",
+        "--untracked-files=normal",
+        "--ignore-submodules=none",
+    )
+    rc_st, stashes = git_out(repo, "stash", "list")
+    rc_wt, wt_out = git_out(repo, "worktree", "list", "--porcelain")
+    rc_r, remotes = git_out(repo, "remote")
+    if rc_r != 0 or not remotes or not head:
+        unpushed = True
+        head_unpushed = True
+    else:
+        rc_u, unpushed_revs = git_out(
+            repo, "rev-list", "HEAD", "--branches", "--tags", "--not", "--remotes"
+        )
+        unpushed = rc_u != 0 or bool(unpushed_revs)
+        rc_hu, hu_revs = git_out(repo, "rev-list", "-n", "1", "HEAD", "--not", "--remotes")
+        head_unpushed = rc_hu != 0 or bool(hu_revs)
+    ahead_of_local = False
+    if head and local_head and head != local_head:
+        rc_anc, _ = git_out(repo, "merge-base", "--is-ancestor", local_head, head)
+        ahead_of_local = rc_anc == 0
+    return {
+        "origin": origin,
+        "branch": branch,
+        "head": head,
+        "dirty": rc_s != 0 or bool(status),
+        "stashes": rc_st != 0 or bool(stashes),
+        "worktrees": rc_wt != 0 or wt_out.count("\nworktree ") > 0,
+        "unpushed": unpushed,
+        "head_unpushed": head_unpushed,
+        "ahead_of_local": ahead_of_local,
+    }
+
+
+def is_mirrored_doc_dir(rel: str) -> bool:
+    parts = PurePosixPath(rel).parts
+    return len(parts) == 3 and parts[0] == "research" and (
+        parts[2] == "docs" or parts[2].endswith("-paper-writing")
+    )
+
+
+def resolve_safe(ws_real: Path, rel: str) -> Path:
+    pure = PurePosixPath(rel)
+    if not rel or pure.is_absolute() or ".." in pure.parts or ".git" in pure.parts:
+        raise ValueError(f"Unsafe relative path: {rel!r}")
+    cur = ws_real
+    parts = pure.parts
+    for idx, part in enumerate(parts):
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"Refusing to traverse symlink on remote: {rel!r}")
+        if idx + 1 < len(parts) and os.path.lexists(cur) and not cur.is_dir():
+            raise ValueError(f"Remote parent path is not a directory: {rel!r}")
+    resolved = cur.resolve(strict=False)
+    if ws_real != resolved and ws_real not in resolved.parents:
+        raise ValueError(f"Path escapes remote workspace: {rel!r}")
+    return cur
+
+
+def scan_subtree_safety(
+    ws: Path,
+    root: Path,
+    repos: dict[str, dict[str, object]],
+    local_heads: dict[str, str],
+    studio_only: set[str],
+) -> tuple[list[str], int, list[str]]:
+    nested_git: list[str] = []
+    non_git_count = 0
+    studio_hits: list[str] = []
+
+    def walk(cur: Path, inside_git: bool) -> None:
+        nonlocal non_git_count
+        rel = cur.relative_to(ws).as_posix()
+        if rel in studio_only:
+            studio_hits.append(rel)
+            return
+        if (cur / ".git").exists():
+            nested_git.append(rel)
+            if rel not in repos:
+                repos[rel] = inspect_git(cur, local_heads.get(rel, ""))
+            inside_git = True
+        try:
+            entries = sorted(cur.iterdir(), key=lambda item: item.name)
+        except OSError:
+            non_git_count += 1
+            return
+        for entry in entries:
+            if entry.name == ".DS_Store":
+                continue
+            entry_rel = entry.relative_to(ws).as_posix()
+            if entry_rel in studio_only:
+                studio_hits.append(entry_rel)
+                continue
+            if entry.is_symlink():
+                if not inside_git:
+                    non_git_count += 1
+                continue
+            if entry.is_dir():
+                if inside_git and entry.name in SKIP_INSIDE_GIT_DIRS:
+                    continue
+                if not inside_git and entry.name == ".git":
+                    continue
+                walk(entry, inside_git)
+            elif not inside_git:
+                non_git_count += 1
+
+    walk(root, False)
+    return nested_git, non_git_count, studio_hits
+
+
+def do_probe(ws_arg: str, payload: dict[str, object]) -> dict[str, object]:
+    ws_expanded = Path(os.path.expanduser(ws_arg))
+    exists = ws_expanded.is_dir()
+    ws_real = ws_expanded.resolve(strict=False)
+    dev_ino = None
+    if exists:
+        st = ws_real.stat()
+        dev_ino = [st.st_dev, st.st_ino]
+
+    studio_only = set(payload["studio_only"])
+    meta_rels = list(payload["metadata_files"])
+    doc_dirs = list(payload["mirrored_doc_dirs"])
+    local_heads = dict(payload.get("local_heads", {}))
+    local_existing = set(payload.get("local_existing", []))
+    local_containers = set(payload.get("local_containers", []))
+
+    file_hashes: dict[str, str] = {}
+    remote_doc_files: dict[str, list[str]] = {}
+    repos: dict[str, dict[str, object]] = {}
+    candidates: list[dict[str, object]] = []
+    non_git_dirs: list[str] = []
+    symlink_conflicts: list[str] = []
+
+    if exists:
+        for rel in meta_rels:
+            try:
+                target = resolve_safe(ws_real, rel)
+            except ValueError:
+                symlink_conflicts.append(rel)
+                continue
+            if os.path.lexists(target) and (target.is_symlink() or not target.is_file()):
+                symlink_conflicts.append(rel)
+                continue
+            if target.is_file():
+                st = target.stat()
+                if st.st_size <= MAX_METADATA_BYTES:
+                    file_hashes[rel] = hashlib.sha256(target.read_bytes()).hexdigest()
+
+        for doc_rel in doc_dirs:
+            try:
+                doc_root = resolve_safe(ws_real, doc_rel)
+            except ValueError:
+                symlink_conflicts.append(doc_rel)
+                continue
+            if os.path.lexists(doc_root) and not doc_root.is_dir():
+                symlink_conflicts.append(doc_rel)
+                continue
+            found: list[str] = []
+            if doc_root.is_dir():
+                for root, dirs, files in os.walk(doc_root):
+                    dirs[:] = [
+                        d for d in sorted(dirs)
+                        if not d.startswith(".") and d != "__pycache__" and not (Path(root) / d).is_symlink()
+                    ]
+                    for name in sorted(files):
+                        if name == ".DS_Store" or name.endswith(".pyc"):
+                            continue
+                        fp = Path(root) / name
+                        if fp.is_symlink() or not fp.is_file():
+                            continue
+                        found.append(fp.relative_to(ws_real).as_posix())
+            remote_doc_files[doc_rel] = found
+
+        for rel in DIRECT_REPOS:
+            try:
+                p = resolve_safe(ws_real, rel)
+            except ValueError:
+                symlink_conflicts.append(rel)
+                continue
+            if p.is_dir() and (p / ".git").exists():
+                repos[rel] = inspect_git(p, local_heads.get(rel, ""))
+            elif os.path.lexists(p):
+                non_git_dirs.append(rel)
+
+        projects_dir = ws_real / "projects"
+        if os.path.lexists(projects_dir) and (projects_dir.is_symlink() or not projects_dir.is_dir()):
+            symlink_conflicts.append("projects")
+        elif projects_dir.is_dir():
+            for child in sorted(projects_dir.iterdir(), key=lambda item: item.name):
+                if child.name.startswith("."):
+                    continue
+                rel = child.relative_to(ws_real).as_posix()
+                if rel in studio_only:
+                    continue
+                if child.is_symlink() or not child.is_dir():
+                    non_git_dirs.append(rel)
+                    continue
+                if rel in local_existing:
+                    if (child / ".git").exists():
+                        repos[rel] = inspect_git(child, local_heads.get(rel, ""))
+                    else:
+                        non_git_dirs.append(rel)
+                else:
+                    nested_git, non_git_count, studio_hits = scan_subtree_safety(
+                        ws_real, child, repos, local_heads, studio_only
+                    )
+                    candidates.append({
+                        "rel": rel,
+                        "nested_git_rels": nested_git,
+                        "non_git_count": non_git_count,
+                        "studio_only_hits": studio_hits,
+                    })
+
+        def walk_research(cur: Path, depth: int) -> None:
+            for child in sorted(cur.iterdir(), key=lambda item: item.name):
+                if child.name.startswith("."):
+                    continue
+                rel = child.relative_to(ws_real).as_posix()
+                if rel in studio_only:
+                    continue
+                if child.is_symlink() or not child.is_dir():
+                    if rel in local_heads or rel in local_existing or rel in local_containers:
+                        symlink_conflicts.append(rel)
+                    continue
+                if rel in local_existing:
+                    if child.name in HEAVY_DIRS:
+                        continue
+                    if (child / ".git").exists():
+                        repos[rel] = inspect_git(child, local_heads.get(rel, ""))
+                    else:
+                        non_git_dirs.append(rel)
+                        if rel in local_containers and depth < 3:
+                            walk_research(child, depth + 1)
+                else:
+                    nested_git, non_git_count, studio_hits = scan_subtree_safety(
+                        ws_real, child, repos, local_heads, studio_only
+                    )
+                    candidates.append({
+                        "rel": rel,
+                        "nested_git_rels": nested_git,
+                        "non_git_count": non_git_count,
+                        "studio_only_hits": studio_hits,
+                    })
+
+        research_dir = ws_real / "research"
+        if os.path.lexists(research_dir) and (research_dir.is_symlink() or not research_dir.is_dir()):
+            symlink_conflicts.append("research")
+        elif research_dir.is_dir():
+            walk_research(research_dir, 1)
+
+    return {
+        "hostname": socket.gethostname(),
+        "workspace": str(ws_real),
+        "exists": exists,
+        "dev_ino": dev_ino,
+        "file_hashes": file_hashes,
+        "remote_doc_files": remote_doc_files,
+        "repos": repos,
+        "candidates": candidates,
+        "non_git_dirs": non_git_dirs,
+        "symlink_conflicts": symlink_conflicts,
+    }
+
+
+def run_git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ, GIT_LFS_SKIP_SMUDGE="1")
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        env=env,
+        text=True,
+        capture_output=True,
+    )
+
+
+def do_apply(ws_arg: str, payload: dict[str, object]) -> dict[str, object]:
+    ws_expanded = Path(os.path.expanduser(ws_arg))
+    ws_expanded.mkdir(parents=True, exist_ok=True)
+    ws_real = ws_expanded.resolve(strict=True)
+    if (ws_real / ".git").exists():
+        raise RuntimeError(f"Remote workspace root must not be a Git repository: {ws_real}")
+
+    events: list[dict[str, str]] = []
+    errors: list[str] = []
+
+    for item in payload.get("write_files", []):
+        rel = item["rel"]
+        tmp: Path | None = None
+        try:
+            target = resolve_safe(ws_real, rel)
+            if os.path.lexists(target) and not target.is_file():
+                raise IsADirectoryError(f"Remote metadata target is not a regular file: {rel}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            raw = base64.b64decode(item["content_b64"])
+            tmp = target.parent / f".ws-sync-tmp-{os.getpid()}"
+            tmp.write_bytes(raw)
+            os.chmod(tmp, int(item["mode"]))
+            os.replace(tmp, target)
+        except (ValueError, OSError) as exc:
+            if tmp is not None:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            errors.append(str(exc))
+            continue
+        events.append({"kind": "synced_file", "rel": rel})
+
+    for rel in payload.get("delete_files", []):
+        try:
+            target = resolve_safe(ws_real, rel)
+            if target.is_file() and not target.is_symlink():
+                target.unlink()
+                events.append({"kind": "deleted_file", "rel": rel})
+        except (ValueError, OSError) as exc:
+            errors.append(str(exc))
+
+    for item in payload.get("clones", []):
+        rel = item["rel"]
+        url = item["url"]
+        branch = item["branch"]
+        try:
+            target = resolve_safe(ws_real, rel)
+            if os.path.lexists(target):
+                errors.append(f"clone target already exists on remote: {rel}")
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+        except (ValueError, OSError) as exc:
+            errors.append(str(exc))
+            continue
+        env = dict(os.environ, GIT_LFS_SKIP_SMUDGE="1")
+        res = subprocess.run(
+            ["git", "clone", "--quiet", url, str(target)],
+            env=env,
+            text=True,
+            capture_output=True,
+        )
+        if res.returncode != 0:
+            errors.append(f"clone failed for {rel}: {res.stderr.strip() or res.stdout.strip()}")
+            continue
+        if branch:
+            _, cur_branch = git_out(target, "symbolic-ref", "--short", "-q", "HEAD")
+            if cur_branch != branch:
+                rc_ref, _ = git_out(target, "show-ref", "--verify", "--quiet", f"refs/remotes/origin/{branch}")
+                if rc_ref == 0:
+                    co = run_git(target, "checkout", "--quiet", "-B", branch, "--track", f"origin/{branch}")
+                    if co.returncode != 0:
+                        errors.append(f"branch checkout failed for {rel} ({branch}): {co.stderr.strip()}")
+                        continue
+                else:
+                    events.append({
+                        "kind": "warn",
+                        "rel": rel,
+                        "detail": f"cloned default branch (origin/{branch} not found)",
+                    })
+                    continue
+        events.append({"kind": "cloned", "rel": rel})
+
+    for item in payload.get("updates", []):
+        rel = item["rel"]
+        target_branch = item["branch"]
+        local_head = item["local_head"]
+        try:
+            target = resolve_safe(ws_real, rel)
+        except ValueError as exc:
+            errors.append(str(exc))
+            continue
+        info = inspect_git(target)
+        if info["dirty"]:
+            events.append({"kind": "warn", "rel": rel, "detail": "skipped remote update (dirty working tree)"})
+            continue
+        cur_branch = str(info["branch"])
+        if not cur_branch:
+            events.append({"kind": "warn", "rel": rel, "detail": "skipped remote update (detached HEAD)"})
+            continue
+        old_head = str(info["head"])
+        fetch_res = run_git(target, "fetch", "--quiet", "--prune", "origin")
+        if fetch_res.returncode != 0:
+            errors.append(f"fetch failed on remote for {rel}: {fetch_res.stderr.strip()}")
+            continue
+
+        desired_branch = target_branch or cur_branch
+        remote_ref = f"refs/remotes/origin/{desired_branch}"
+        rc_ref, remote_sha = git_out(target, "rev-parse", "--verify", "-q", remote_ref)
+        if rc_ref != 0:
+            events.append({
+                "kind": "warn",
+                "rel": rel,
+                "detail": f"origin/{desired_branch} does not exist on remote",
+            })
+            continue
+
+        if desired_branch != cur_branch:
+            rc_local_b, _ = git_out(target, "show-ref", "--verify", "--quiet", f"refs/heads/{desired_branch}")
+            if rc_local_b == 0:
+                co = run_git(target, "checkout", "--quiet", desired_branch)
+            else:
+                co = run_git(target, "checkout", "--quiet", "-b", desired_branch, "--track", remote_ref)
+            if co.returncode != 0:
+                errors.append(f"checkout {desired_branch} failed on remote for {rel}: {co.stderr.strip()}")
+                continue
+            _, old_head = git_out(target, "rev-parse", "HEAD")
+
+        if old_head == remote_sha and desired_branch == cur_branch:
+            if local_head and old_head != local_head:
+                anc = run_git(target, "merge-base", "--is-ancestor", local_head, old_head)
+                if anc.returncode == 0:
+                    events.append({"kind": "note", "rel": rel, "detail": "remote is ahead of local (run git pull locally)"})
+                else:
+                    events.append({"kind": "warn", "rel": rel, "detail": "local commit is not on origin"})
+            continue
+
+        if old_head != remote_sha:
+            if run_git(target, "merge-base", "--is-ancestor", remote_sha, old_head).returncode == 0:
+                events.append({"kind": "warn", "rel": rel, "detail": "remote has unpushed commits ahead of origin"})
+                continue
+            ff = run_git(target, "merge", "--ff-only", "--quiet", remote_ref)
+            if ff.returncode != 0:
+                events.append({"kind": "warn", "rel": rel, "detail": "remote diverged from origin (cannot fast-forward)"})
+                continue
+
+        _, new_head = git_out(target, "rev-parse", "--short", "HEAD")
+        short_old = old_head[:7] if old_head else "none"
+        events.append({"kind": "updated", "rel": rel, "detail": f"{short_old}..{new_head} ({desired_branch})"})
+
+    for rel in payload.get("prunes", []):
+        try:
+            target = resolve_safe(ws_real, rel)
+            if not target.exists():
+                continue
+            shutil.rmtree(target)
+        except (ValueError, OSError) as exc:
+            errors.append(str(exc))
+            continue
+        events.append({"kind": "pruned", "rel": rel})
+
+    return {"events": events, "errors": errors}
+
+
+mode = sys.argv[1]
+ws_arg = sys.argv[2]
+payload = json.loads(sys.stdin.read())
+if mode == "probe":
+    out = do_probe(ws_arg, payload)
+elif mode == "apply":
+    out = do_apply(ws_arg, payload)
+else:
+    raise SystemExit(f"Unknown mode: {mode}")
+sys.stdout.write(json.dumps(out))
+""".lstrip()
+
+
+def git_capture(repo: Path, *args: str) -> tuple[int, str]:
+    res = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        text=True,
+        capture_output=True,
+    )
+    return res.returncode, res.stdout.strip()
+
+
+def normalize_clone_url(url: str) -> str:
+    if os.environ.get("WS_SYNC_KEEP_HTTPS") == "1":
+        return url
+    match = GITHUB_HTTPS_RE.match(url)
+    if match:
+        return f"git@github.com:{match.group(1)}.git"
+    return url
+
+
+def canonical_origin(url: str) -> str:
+    cleaned = url.strip().rstrip("/")
+    match = GITHUB_ORIGIN_RE.match(cleaned)
+    if match:
+        return f"github.com/{match.group(1).lower()}"
+    if cleaned.startswith("file://"):
+        cleaned = cleaned[7:]
+    if cleaned.endswith(".git"):
+        cleaned = cleaned[:-4]
+    return cleaned
+
+
+def is_mirrored_doc_dir(rel: str) -> bool:
+    parts = PurePosixPath(rel).parts
+    return len(parts) == 3 and parts[0] == "research" and (
+        parts[2] == "docs" or parts[2].endswith("-paper-writing")
+    )
+
+
+def inspect_local_repo(workspace: Path, repo_dir: Path) -> LocalRepo:
+    rel = repo_dir.relative_to(workspace).as_posix()
+    rc_o, origin = git_capture(repo_dir, "config", "--get", "remote.origin.url")
+    if rc_o != 0:
+        origin = ""
+    rc_b, branch = git_capture(repo_dir, "symbolic-ref", "--short", "-q", "HEAD")
+    if rc_b != 0:
+        branch = ""
+    rc_h, head = git_capture(repo_dir, "rev-parse", "--verify", "-q", "HEAD")
+    if rc_h != 0:
+        head = ""
+    rc_s, status = git_capture(
+        repo_dir,
+        "status",
+        "--porcelain",
+        "--untracked-files=normal",
+        "--ignore-submodules=none",
+    )
+    upstream = ""
+    ahead = 0
+    behind = 0
+    if branch:
+        rc_u, up = git_capture(repo_dir, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
+        if rc_u == 0:
+            upstream = up
+            rc_ab, counts = git_capture(repo_dir, "rev-list", "--left-right", "--count", "@{u}...HEAD")
+            if rc_ab == 0:
+                left_s, right_s = counts.split()
+                behind = int(left_s)
+                ahead = int(right_s)
+    rc_r, remotes = git_capture(repo_dir, "remote")
+    if rc_r != 0 or not remotes or not head:
+        unpushed = True
+    else:
+        rc_un, revs = git_capture(
+            repo_dir, "rev-list", "HEAD", "--branches", "--tags", "--not", "--remotes"
+        )
+        unpushed = rc_un != 0 or bool(revs)
+    return LocalRepo(
+        rel=rel,
+        path=repo_dir,
+        origin=origin,
+        branch=branch,
+        head=head,
+        upstream=upstream,
+        ahead=ahead,
+        behind=behind,
+        dirty=rc_s != 0 or bool(status),
+        unpushed=unpushed,
+    )
+
+
+def record_metadata_file(
+    workspace: Path,
+    path: Path,
+    out: dict[str, MetadataFile],
+    skipped: list[tuple[str, str]],
+) -> None:
+    if path.is_symlink() or not path.is_file():
+        return
+    rel = path.relative_to(workspace).as_posix()
+    st = path.stat()
+    if st.st_size > MAX_METADATA_FILE_BYTES:
+        skipped.append((rel, "non-git file exceeds 16 MiB limit"))
+        return
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    mode = st.st_mode & 0o777
+    out[rel] = MetadataFile(rel=rel, path=path, sha256=digest, mode=mode)
+
+
+def discover_local_plan(workspace: Path) -> LocalPlan:
+    if not workspace.is_dir():
+        raise SystemExit(f"error: workspace directory does not exist: {workspace}")
+    if (workspace / ".git").exists():
+        raise SystemExit(f"error: workspace root must not be a Git repository: {workspace}")
+
+    metadata_files: dict[str, MetadataFile] = {}
+    mirrored_doc_dirs: list[str] = []
+    repos: dict[str, LocalRepo] = {}
+    local_existing: set[str] = set()
+    local_containers: set[str] = set()
+    skipped: list[tuple[str, str]] = []
+
+    for rel in ROOT_METADATA_FILES:
+        record_metadata_file(workspace, workspace / rel, metadata_files, skipped)
+
+    for rel in DIRECT_MANAGED_REPOS:
+        repo_path = workspace / rel
+        if os.path.lexists(repo_path):
+            local_existing.add(rel)
+        if (repo_path / ".git").exists():
+            repo = inspect_local_repo(workspace, repo_path)
+            if repo.origin:
+                repos[rel] = repo
+            else:
+                skipped.append((rel, "no origin remote"))
+
+    projects_dir = workspace / "projects"
+    if projects_dir.is_dir() and not projects_dir.is_symlink():
+        for child in sorted(projects_dir.iterdir(), key=lambda item: item.name):
+            if child.name.startswith("."):
+                continue
+            rel = child.relative_to(workspace).as_posix()
+            local_existing.add(rel)
+            if child.is_symlink() or not child.is_dir() or rel in STUDIO_ONLY_REL_PATHS:
+                continue
+            if (child / ".git").exists():
+                repo = inspect_local_repo(workspace, child)
+                if repo.origin:
+                    repos[rel] = repo
+                else:
+                    skipped.append((rel, "no origin remote"))
+            else:
+                skipped.append((rel, "local non-git directory"))
+
+    def scan_research_container(container: Path, depth: int) -> None:
+        for entry in sorted(container.iterdir(), key=lambda item: item.name):
+            if entry.name.startswith("."):
+                continue
+            rel = entry.relative_to(workspace).as_posix()
+            if entry.is_dir() or entry.is_symlink():
+                local_existing.add(rel)
+            if entry.is_symlink() or rel in STUDIO_ONLY_REL_PATHS:
+                continue
+            if entry.is_file():
+                if depth in (2, 3) and not entry.name.endswith(".log"):
+                    record_metadata_file(workspace, entry, metadata_files, skipped)
+                continue
+            if not entry.is_dir() or entry.name in HEAVY_OR_CACHE_DIRS:
+                continue
+            if (entry / ".git").exists():
+                repo = inspect_local_repo(workspace, entry)
+                if repo.origin:
+                    repos[rel] = repo
+                else:
+                    skipped.append((rel, "no origin remote"))
+                continue
+            if is_mirrored_doc_dir(rel):
+                mirrored_doc_dirs.append(rel)
+                for root, dirs, files in os.walk(entry):
+                    dirs[:] = [
+                        d for d in sorted(dirs)
+                        if not d.startswith(".") and d != "__pycache__" and not (Path(root) / d).is_symlink()
+                    ]
+                    for name in sorted(files):
+                        if name == ".DS_Store" or name.endswith(".pyc"):
+                            continue
+                        record_metadata_file(workspace, Path(root) / name, metadata_files, skipped)
+                continue
+            if depth < 3:
+                local_containers.add(rel)
+                scan_research_container(entry, depth + 1)
+
+    research_dir = workspace / "research"
+    if research_dir.is_dir() and not research_dir.is_symlink():
+        scan_research_container(research_dir, 1)
+
+    return LocalPlan(
+        metadata_files=metadata_files,
+        mirrored_doc_dirs=tuple(sorted(mirrored_doc_dirs)),
+        repos=repos,
+        local_existing=tuple(sorted(local_existing)),
+        local_containers=tuple(sorted(local_containers)),
+        skipped_local=tuple(skipped),
+    )
+
+
+def call_remote(host: str, remote_workspace: str, mode: str, payload: dict[str, object]) -> dict[str, object]:
+    remote_cmd = (
+        f"python3 -c {shlex.quote(REMOTE_WORKER)} "
+        f"{shlex.quote(mode)} {shlex.quote(remote_workspace)}"
+    )
+    res = subprocess.run(
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host, remote_cmd],
+        input=json.dumps(payload),
+        text=True,
+        capture_output=True,
+    )
+    if res.returncode != 0:
+        detail = res.stderr.strip() or res.stdout.strip() or f"exit status {res.returncode}"
+        raise SystemExit(f"error: remote {mode} on {host} failed: {detail}")
+    try:
+        return json.loads(res.stdout)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"error: invalid JSON from remote {host}: {exc}") from exc
+
+
+def select_prunes(
+    workspace: Path,
+    remote_state: dict[str, object],
+    force_prune: bool,
+) -> tuple[list[str], list[str]]:
+    candidates = list(remote_state["candidates"])
+    remote_repos: dict[str, dict[str, object]] = remote_state["repos"]
+
+    missing_rels = sorted(
+        {
+            str(item["rel"])
+            for item in candidates
+            if str(item["rel"]) not in STUDIO_ONLY_REL_PATHS
+            and not os.path.lexists(workspace / str(item["rel"]))
+        },
+        key=lambda rel: (len(PurePosixPath(rel).parts), rel),
+    )
+    top_missing: list[str] = []
+    for rel in missing_rels:
+        pure = PurePosixPath(rel)
+        if any(PurePosixPath(prev) in pure.parents for prev in top_missing):
+            continue
+        top_missing.append(rel)
+
+    by_rel = {str(item["rel"]): item for item in candidates}
+    approved: list[str] = []
+    warnings: list[str] = []
+    for rel in top_missing:
+        item = by_rel[rel]
+        blocked_reasons: list[str] = []
+        studio_hits = list(item.get("studio_only_hits", []))
+        if studio_hits:
+            blocked_reasons.append(f"contains protected path(s) {', '.join(studio_hits)}")
+
+        for git_rel in item["nested_git_rels"]:
+            ginfo = remote_repos.get(git_rel, {})
+            reasons: list[str] = []
+            if ginfo.get("dirty"):
+                reasons.append("uncommitted/untracked changes")
+            if ginfo.get("stashes"):
+                reasons.append("git stashes")
+            if ginfo.get("worktrees"):
+                reasons.append("linked git worktrees")
+            if ginfo.get("unpushed"):
+                reasons.append("unpushed commits/tags")
+            if reasons:
+                label = f" in {git_rel}" if git_rel != rel else ""
+                blocked_reasons.append(f"{', '.join(reasons)}{label}")
+
+        non_git_count = int(item.get("non_git_count", 0))
+        if non_git_count > 0 and not force_prune:
+            blocked_reasons.append(
+                f"{non_git_count} non-git file(s) on remote (pass --force-prune to delete)"
+            )
+
+        if blocked_reasons:
+            warnings.append(f"blocked remote prune for {rel}: {'; '.join(blocked_reasons)}")
+        else:
+            approved.append(rel)
+    return approved, warnings
+
+
+def parse_args(argv: list[str]) -> Config:
+    parser = argparse.ArgumentParser(
+        prog="ws-sync",
+        description="Synchronize ~/workspace metadata, Git repos, and directory removals to a remote Mac.",
+    )
+    parser.add_argument(
+        "-n",
+        "--dry-run",
+        action="store_true",
+        help="preview local pushes and remote changes without modifying either machine",
+    )
+    parser.add_argument(
+        "--fetch",
+        action="store_true",
+        help="fetch origin on the remote for every clean repo even when HEAD matches local",
+    )
+    parser.add_argument(
+        "--force-prune",
+        action="store_true",
+        help="allow pruning removed remote directories that hold non-Git files (dirty/unpushed Git repos remain protected)",
+    )
+    parser.add_argument(
+        "--host",
+        default=os.environ.get("WS_SYNC_HOST", DEFAULT_HOST),
+        help=f"SSH destination (default: {DEFAULT_HOST})",
+    )
+    parser.add_argument(
+        "--workspace",
+        default=os.environ.get("WS_SYNC_WORKSPACE", str(Path.home() / "workspace")),
+        help="local workspace path (default: ~/workspace)",
+    )
+    parser.add_argument(
+        "--remote-workspace",
+        default=os.environ.get("WS_SYNC_REMOTE_WORKSPACE", DEFAULT_REMOTE_WORKSPACE),
+        help=f"remote workspace path (default: {DEFAULT_REMOTE_WORKSPACE})",
+    )
+    ns = parser.parse_args(argv)
+    return Config(
+        workspace=Path(os.path.expanduser(ns.workspace)).resolve(),
+        host=ns.host,
+        remote_workspace=ns.remote_workspace,
+        dry_run=ns.dry_run,
+        fetch=ns.fetch,
+        force_prune=ns.force_prune,
+    )
+
+
+def run_sync(cfg: Config) -> int:
+    plan = discover_local_plan(cfg.workspace)
+    probe_payload: dict[str, object] = {
+        "studio_only": sorted(STUDIO_ONLY_REL_PATHS),
+        "metadata_files": sorted(plan.metadata_files),
+        "mirrored_doc_dirs": list(plan.mirrored_doc_dirs),
+        "local_heads": {rel: repo.head for rel, repo in plan.repos.items()},
+        "local_existing": list(plan.local_existing),
+        "local_containers": list(plan.local_containers),
+    }
+    remote_state = call_remote(cfg.host, cfg.remote_workspace, "probe", probe_payload)
+
+    local_st = cfg.workspace.stat()
+    if (
+        remote_state.get("hostname") == socket.gethostname()
+        and remote_state.get("dev_ino") == [local_st.st_dev, local_st.st_ino]
+    ):
+        sys.stderr.write(
+            f"error: local workspace ({cfg.workspace}) and {cfg.host}:{cfg.remote_workspace} "
+            "resolve to the same directory\n"
+        )
+        return 2
+
+    warnings: list[str] = []
+    notes: list[str] = []
+    errors: list[str] = []
+    pushed_repos: list[str] = []
+
+    symlink_conflicts = set(remote_state.get("symlink_conflicts", []))
+    for conflict_rel in sorted(symlink_conflicts):
+        warnings.append(f"remote path conflict (symlink or non-directory/non-file): {conflict_rel}")
+
+    def has_path_conflict(rel: str, extra_blocked: set[str] | None = None) -> bool:
+        blocked = symlink_conflicts if extra_blocked is None else (symlink_conflicts | extra_blocked)
+        return rel in blocked or any(p.as_posix() in blocked for p in PurePosixPath(rel).parents)
+
+    remote_hashes: dict[str, str] = remote_state["file_hashes"]
+    files_to_write = [
+        meta
+        for rel, meta in sorted(plan.metadata_files.items())
+        if not has_path_conflict(rel)
+        and remote_hashes.get(rel) != meta.sha256
+    ]
+    files_to_delete: list[str] = []
+    for _doc_rel, remote_files in sorted(remote_state["remote_doc_files"].items()):
+        for frel in remote_files:
+            if (
+                frel not in plan.metadata_files
+                and not has_path_conflict(frel)
+                and not os.path.lexists(cfg.workspace / frel)
+            ):
+                files_to_delete.append(frel)
+
+    for rel, reason in plan.skipped_local:
+        notes.append(f"local skip ({reason}): {rel}")
+
+    remote_repos: dict[str, dict[str, object]] = remote_state["repos"]
+    remote_non_git = set(remote_state["non_git_dirs"])
+    clones: list[dict[str, str]] = []
+    updates: list[dict[str, str]] = []
+    in_sync_count = 0
+
+    for rel, repo in sorted(plan.repos.items()):
+        effective_head = repo.head
+        would_push = False
+        if repo.dirty:
+            notes.append(f"local uncommitted changes (not pushed): {rel}")
+        if repo.branch and repo.upstream and repo.ahead > 0:
+            if repo.behind > 0:
+                warnings.append(
+                    f"local branch diverged from {repo.upstream} "
+                    f"(ahead {repo.ahead}, behind {repo.behind}): {rel}"
+                )
+            elif cfg.dry_run:
+                would_push = True
+                print(f"[dry-run] push {rel} ({repo.ahead} commit(s) -> {repo.upstream})")
+            else:
+                push_res = subprocess.run(
+                    ["git", "-C", str(repo.path), "push", "--quiet"],
+                    text=True,
+                    capture_output=True,
+                )
+                if push_res.returncode != 0:
+                    errors.append(
+                        f"git push failed for {rel}: {push_res.stderr.strip() or push_res.stdout.strip()}"
+                    )
+                    continue
+                pushed_repos.append(rel)
+                print(f"[pushed] {rel} ({repo.ahead} commit(s))")
+        elif repo.unpushed:
+            warnings.append(f"local commits have no upstream remote branch: {rel}")
+
+        rinfo = remote_repos.get(rel)
+        if rinfo is None:
+            if has_path_conflict(rel):
+                continue
+            if rel in remote_non_git or any(
+                p.as_posix() in remote_repos for p in PurePosixPath(rel).parents
+            ):
+                warnings.append(f"remote path exists and is not a Git repository: {rel}")
+                continue
+            clone_url = normalize_clone_url(repo.origin)
+            clones.append({"rel": rel, "url": clone_url, "branch": repo.branch})
+            continue
+
+        remote_origin = str(rinfo.get("origin", ""))
+        if canonical_origin(repo.origin) != canonical_origin(remote_origin):
+            warnings.append(
+                f"remote origin mismatch (local {repo.origin} vs remote {remote_origin or '<none>'}): {rel}"
+            )
+            continue
+
+        remote_head = str(rinfo.get("head", ""))
+        remote_branch = str(rinfo.get("branch", ""))
+        same_branch = not repo.branch or remote_branch == repo.branch
+        if (
+            not cfg.fetch
+            and not would_push
+            and rel not in pushed_repos
+            and same_branch
+            and rinfo.get("ahead_of_local")
+        ):
+            if rinfo.get("head_unpushed"):
+                warnings.append(f"remote has unpushed commits ahead of local (push on remote first): {rel}")
+            else:
+                notes.append(f"remote is ahead of local (run git pull locally): {rel}")
+            if rinfo.get("dirty"):
+                warnings.append(f"remote has uncommitted/untracked changes: {rel}")
+            continue
+
+        needs_update = (
+            cfg.fetch
+            or would_push
+            or rel in pushed_repos
+            or remote_head != effective_head
+            or not same_branch
+        )
+        if not needs_update:
+            if rinfo.get("dirty"):
+                warnings.append(f"remote has uncommitted/untracked changes: {rel}")
+            in_sync_count += 1
+            continue
+        if rinfo.get("dirty"):
+            warnings.append(f"skipped remote update (dirty working tree on remote): {rel}")
+            continue
+        if not remote_branch:
+            warnings.append(f"skipped remote update (detached HEAD on remote): {rel}")
+            continue
+        updates.append({"rel": rel, "branch": repo.branch, "local_head": effective_head})
+
+    prunes, prune_warnings = select_prunes(cfg.workspace, remote_state, cfg.force_prune)
+    warnings.extend(prune_warnings)
+
+    if cfg.dry_run:
+        for meta in files_to_write:
+            print(f"[dry-run] sync metadata file: {meta.rel}")
+        for frel in files_to_delete:
+            print(f"[dry-run] delete stale metadata file: {frel}")
+        for item in clones:
+            branch_note = f" [{item['branch']}]" if item["branch"] else ""
+            print(f"[dry-run] clone on remote: {item['rel']}{branch_note} <- {item['url']}")
+        for item in updates:
+            print(f"[dry-run] update on remote: {item['rel']}")
+        for rel in prunes:
+            print(f"[dry-run] prune on remote: {rel}")
+    elif files_to_write or files_to_delete or clones or updates or prunes:
+        apply_payload: dict[str, object] = {
+            "write_files": [
+                {
+                    "rel": meta.rel,
+                    "mode": meta.mode,
+                    "content_b64": base64.b64encode(meta.path.read_bytes()).decode("ascii"),
+                }
+                for meta in files_to_write
+            ],
+            "delete_files": files_to_delete,
+            "clones": clones,
+            "updates": updates,
+            "prunes": prunes,
+        }
+        result = call_remote(cfg.host, cfg.remote_workspace, "apply", apply_payload)
+        for event in result["events"]:
+            kind = event["kind"]
+            erel = event["rel"]
+            detail = event.get("detail", "")
+            if kind == "warn":
+                warnings.append(f"{detail}: {erel}")
+            elif kind == "note":
+                notes.append(f"{detail}: {erel}")
+            elif detail:
+                print(f"[{kind}] {erel} ({detail})")
+            else:
+                print(f"[{kind}] {erel}")
+        errors.extend(result["errors"])
+
+    for note in notes:
+        print(f"[note] {note}")
+    for warn in warnings:
+        sys.stderr.write(f"[warn] {warn}\n")
+    for err in errors:
+        sys.stderr.write(f"[error] {err}\n")
+
+    mode_prefix = "dry-run " if cfg.dry_run else ""
+    print(
+        f"ws-sync {mode_prefix}summary ({cfg.host}): "
+        f"{in_sync_count}/{len(plan.repos)} repos already in sync, "
+        f"{len(files_to_write) + len(files_to_delete)} metadata changes, "
+        f"{len(clones)} clones, {len(updates)} repo updates, {len(prunes)} prunes, "
+        f"{len(warnings)} warnings, {len(errors)} errors."
+    )
+    return 1 if errors else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    cfg = parse_args(sys.argv[1:] if argv is None else argv)
+    return run_sync(cfg)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

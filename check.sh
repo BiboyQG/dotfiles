@@ -176,7 +176,7 @@ fi' ]] || {
 # $CHECK_WORK_DIR, so overlap them in the background across the foreground
 # checks and report their buffered output in deterministic order below.
 RUNTIME_SPECS=(
-  shell_syntax aerospace_resize zsh_completion brew_bundle
+  shell_syntax aerospace_resize zsh_completion brew_bundle ws_sync
 )
 typeset -A RUNTIME_SPEC_PIDS
 for spec in "${RUNTIME_SPECS[@]}"; do

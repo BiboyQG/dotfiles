@@ -55,3 +55,4 @@ Defined in [`home/.zshrc`](../home/.zshrc) and [`home/bin/`](../home/bin/):
 | `tls`        | `tmux ls`                                              |
 | `abs <path>` | print the absolute path and copy it to the clipboard   |
 | `ip`         | print the public IPv4 address                          |
+| `ws-sync`    | sync `~/workspace` metadata, Git repos, and removals to the laptop (`-n` for dry run) |
