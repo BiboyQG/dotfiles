@@ -794,6 +794,25 @@ work="$2"
   [[ "$(<"$work/aero-hung.err")" == *"AeroSpace is running, but its CLI is not responding."* ]]
 )
 
+# 5b. reload_kitty signals only a running kitty and never aborts setup.
+(
+  source "$1/setup.sh"
+  kitty_running=0
+  kitty_calls=()
+  pkill_status=0
+  process_running() { [[ "$1" == kitty ]] && (( kitty_running )); }
+  pkill() { kitty_calls+=("$*"); return "$pkill_status"; }
+  reload_kitty >/dev/null
+  (( ${#kitty_calls[@]} == 0 ))
+  kitty_running=1
+  reload_kitty >/dev/null
+  [[ "${kitty_calls[*]}" == "-USR1 -a -x kitty" ]]
+  (( ${#SKIPPED[@]} == 0 ))
+  pkill_status=1
+  reload_kitty >/dev/null 2>&1
+  [[ "${SKIPPED[*]}" == "Could not reload kitty; restart it manually." ]]
+)
+
 # 6. setup_system_preferences conditional killall, mocked activateSettings, and conditional nvram/sudo.
 (
   source "$1/setup.sh"

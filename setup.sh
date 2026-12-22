@@ -1064,6 +1064,15 @@ restart_sketchybar() {
   return 1
 }
 
+# kitty reloads itself when a pull changes kitty.conf, which can happen before
+# setup installs the fonts it names; those glyphs then stay blank boxes until
+# the next reload. -a: see process_running.
+reload_kitty() {
+  process_running kitty || return 0
+  log "Reloading kitty"
+  pkill -USR1 -a -x kitty || skip "Could not reload kitty; restart it manually."
+}
+
 restart_services() {
   log "Restarting LockIME, AeroSpace, and SketchyBar"
 
@@ -1213,6 +1222,7 @@ main() {
   install_brew_packages
   link_dotfiles
   run_parallel_installers
+  reload_kitty
   local exit_code=0
   restart_services || exit_code=1
   print_summary "$exit_code"
