@@ -8,8 +8,8 @@ This repository manages dotfiles for an Apple Silicon Mac; Intel Macs are not su
 
 - `zsh check.sh` runs the standard non-destructive suite: syntax checks, fixtures, strict C compilation, manifest validation, and isolated Stow simulations.
 - `zsh check.sh --live` adds read-only checks against installed fonts, AeroSpace, tmux, and Homebrew. Run it for machine-integrated changes.
-- `zsh setup.sh --skip-system-defaults` installs or updates dependencies, deploys links, and restarts or reloads kitty, LockIME, AeroSpace, and SketchyBar, without changing macOS defaults or NVRAM.
-- `zsh setup.sh` additionally applies macOS defaults and NVRAM preferences (asks for sudo up front).
+- `zsh setup.sh --skip-system-defaults` installs or updates dependencies, deploys links, and restarts or reloads kitty, LockIME, AeroSpace, and SketchyBar, without changing macOS defaults, AC power, or NVRAM.
+- `zsh setup.sh` additionally applies macOS defaults, AC power, and NVRAM preferences (asks for sudo up front).
 - Add `--update` to either command to move `home/.config/yazi/package.toml` to the latest upstream version; commit the lock change it lists.
 
 ## Coding Style & Naming Conventions

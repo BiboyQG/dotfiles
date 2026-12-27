@@ -48,6 +48,7 @@ Packages are declared in [Brewfile](../Brewfile); other installers are in [setup
 | Uv                  | `brew`               | Python package/venv manager                                                                                         |
 | Syncthing           | `brew`               | Continuous file synchronization across Macs (`~/workspace/personal`)                                                |
 | Zed                 | `brew --cask`        | Native GUI and SSH remote code editor (`zed` CLI linked into `~/.local/bin` when Homebrew's `zed` CLI is absent)    |
+| OrbStack            | `brew --cask`        | Container and Linux VM runtime (`docker`, `orb`)                                                                    |
 | Phi                 | `brew --cask`        | Browser used by the AeroSpace shortcut                                                                              |
 | Mos                 | `brew --cask`        | Smooth mouse-wheel scrolling (Mac Studio only)                                                                      |
 | LockIME             | `brew --cask`        | Switches the input source per app; rules in `home/.config/lockime/rules.json`                                       |

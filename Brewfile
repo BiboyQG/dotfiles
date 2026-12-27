@@ -51,3 +51,4 @@ cask "oomol-lab/tap/lockime", trusted: true
 # Mac Studio only; brew_bundle_cask_skip skips it on the other Macs.
 cask "mos"
 cask "zed"
+cask "orbstack"

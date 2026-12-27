@@ -591,6 +591,7 @@ run_setup_preflight() {
       nvram() { poison nvram; }
       open() { poison open; }
       osascript() { poison osascript; }
+      pmset() { poison pmset; }
       rm() { poison rm; }
       sudo() { poison sudo; }
       xcodebuild() { poison xcodebuild; }
@@ -943,7 +944,7 @@ run_setup_cli() {
     POISON_MARKER="$2"
     shift 2
     poison() { print -r -- "$1" >>"$POISON_MARKER"; return 97; }
-    for name in brew curl defaults git killall make nvram open osascript stow sudo ya \
+    for name in brew curl defaults git killall make nvram open osascript pmset stow sudo ya \
       ${(k)functions:#(main|parse_args|usage|cleanup_sudo|kill_process_trees|poison)}; do
       functions[$name]="poison $name"
     done

@@ -53,6 +53,7 @@ Defined in [`home/.zshrc`](../home/.zshrc) and [`home/bin/`](../home/bin/):
 | `tn <name>`  | `tmux new -s <name>`                                   |
 | `ta`         | `tmux attach`                                          |
 | `tls`        | `tmux ls`                                              |
+| `awake [cmd]` | `caffeinate -is` (prevent idle and AC sleep while `cmd` runs, or until `Ctrl+C`) |
 | `abs <path>` | print the absolute path and copy it to the clipboard   |
 | `ip`         | print the public IPv4 address                          |
 | `ws-sync`    | sync `~/workspace` metadata, Git repos, and removals to the laptop (`-n` for dry run) |

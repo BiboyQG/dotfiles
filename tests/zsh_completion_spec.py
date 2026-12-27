@@ -30,6 +30,7 @@ with tempfile.TemporaryDirectory(prefix="dotfiles-completion-spec-") as director
         "compdump",
         "compaudit",
         "compinstall",
+        "_caffeinate",
         "_git",
         "add-zsh-hook",
         "edit-command-line",
@@ -435,6 +436,49 @@ with tempfile.TemporaryDirectory(prefix="dotfiles-completion-spec-") as director
         first_yazi_call
     )
     assert list(y_tmp.iterdir()) == [], f"y() leaked cwd temp files: {list(y_tmp.iterdir())}"
+
+    # 6b. awake trailing-space alias expands ordinary aliases without triggering suffix aliases.
+    awake_dir = work / "awake-probe"
+    awake_dir.mkdir()
+    for probe_file in ("script.py", "notes.md", "app.log", "index.html"):
+        p = awake_dir / probe_file
+        p.write_text("#!/bin/sh\n", encoding="utf-8")
+        p.chmod(0o755)
+    awake_res = run_zshrc(
+        f'cd "{awake_dir}"\n'
+        'print -rl -- "${aliases[awake]}" "${options[completealiases]}" "${_comps[caffeinate]:-missing}"\n'
+        'caffeinate() { print -r -- "caffeinate:$*"; }\n'
+        'zed() { print -r -- "zed:$*"; }\n'
+        "eval './script.py'\n"
+        "eval 'awake'\n"
+        "eval 'awake -t 60'\n"
+        "eval 'awake -d true'\n"
+        "eval 'awake c -p \"test\"'\n"
+        "eval 'awake codex exec \"hi\"'\n"
+        "eval 'awake ./script.py'\n"
+        "eval 'awake script.py'\n"
+        "eval 'awake notes.md'\n"
+        "eval 'awake app.log'\n"
+        "eval 'awake index.html'\n",
+        custom_env=cache_env,
+    )
+    assert not awake_res.stderr, awake_res.stderr
+    assert awake_res.stdout.splitlines() == [
+        "caffeinate -is ",
+        "off",
+        "_caffeinate",
+        "zed:./script.py",
+        "caffeinate:-is",
+        "caffeinate:-is -t 60",
+        "caffeinate:-is -d true",
+        "caffeinate:-is claude -p test",
+        "caffeinate:-is codex --dangerously-bypass-approvals-and-sandbox exec hi",
+        "caffeinate:-is ./script.py",
+        "caffeinate:-is script.py",
+        "caffeinate:-is notes.md",
+        "caffeinate:-is app.log",
+        "caffeinate:-is index.html",
+    ], awake_res.stdout
 
     # 7. Default GNU list-colors fallback when LS_COLORS is unset or empty, vs explicit LS_COLORS.
     default_list_colors = [

@@ -19,16 +19,18 @@ def check_skip_cases(work: Path, mock_bin: Path, apps: Path, empty_apps: Path) -
     section = work / "skip"
     section.mkdir()
     skip_cases = (
-        ("mac studio", apps, "zed\nmos\n", "Mac Studio", 0, "", 0, "", 1),
-        ("mac studio with preset skip", apps, "zed\nmos\n", "Mac Studio", 0, "arc", 0, "arc", 1),
-        ("mac studio unmanaged zed", apps, "mos\n", "Mac Studio", 0, "", 0, "zed", 1),
-        ("macbook pro", apps, "zed\nmos\n", "MacBook Pro", 0, "", 0, "mos", 1),
-        ("macbook pro unmanaged both", apps, "", "MacBook Pro", 0, "", 0, "zed mos", 1),
-        ("macbook pro with preset skip", apps, "zed\nmos\n", "MacBook Pro", 0, "arc", 0, "arc mos", 1),
-        ("macbook pro already skipping mos", apps, "zed\nmos\n", "MacBook Pro", 0, "mos", 0, "mos", 1),
+        ("mac studio", apps, "zed\nmos\norbstack\n", "Mac Studio", 0, "", 0, "", 1),
+        ("mac studio with preset skip", apps, "zed\nmos\norbstack\n", "Mac Studio", 0, "arc", 0, "arc", 1),
+        ("mac studio unmanaged zed", apps, "mos\norbstack\n", "Mac Studio", 0, "", 0, "zed", 1),
+        ("mac studio unmanaged orbstack", apps, "zed\nmos\n", "Mac Studio", 0, "", 0, "orbstack", 1),
+        ("macbook pro", apps, "zed\nmos\norbstack\n", "MacBook Pro", 0, "", 0, "mos", 1),
+        ("macbook pro unmanaged orbstack", apps, "zed\nmos\n", "MacBook Pro", 0, "", 0, "orbstack mos", 1),
+        ("macbook pro unmanaged all", apps, "", "MacBook Pro", 0, "", 0, "zed mos orbstack", 1),
+        ("macbook pro with preset skip", apps, "zed\nmos\norbstack\n", "MacBook Pro", 0, "arc", 0, "arc mos", 1),
+        ("macbook pro already skipping mos", apps, "zed\nmos\norbstack\n", "MacBook Pro", 0, "mos", 0, "mos", 1),
         ("no unmanaged app bundles", empty_apps, "", "Mac Studio", 0, "", 0, "", 0),
-        ("empty model name", apps, "zed\nmos\n", "", 0, "", 1, "", 1),
-        ("model lookup failure", apps, "zed\nmos\n", "Mac Studio", 4, "", 1, "", 1),
+        ("empty model name", apps, "zed\nmos\norbstack\n", "", 0, "", 1, "", 1),
+        ("model lookup failure", apps, "zed\nmos\norbstack\n", "Mac Studio", 4, "", 1, "", 1),
     )
 
     lines = [
@@ -260,7 +262,7 @@ def check_install_and_setup_helpers(work: Path, mock_bin: Path) -> None:
     section = work / "install"
     section.mkdir()
     casks_file = section / "installed-casks"
-    casks_file.write_text("zed\nmos\n", encoding="utf-8")
+    casks_file.write_text("zed\nmos\norbstack\n", encoding="utf-8")
     clean_out = section / "clean-linkage-out"
     clean_out.write_text("==> Checking eza linkage\n", encoding="utf-8")
     broken_out = section / "broken-linkage-out"
@@ -813,7 +815,7 @@ work="$2"
   [[ "${SKIPPED[*]}" == "Could not reload kitty; restart it manually." ]]
 )
 
-# 6. setup_system_preferences conditional killall, mocked activateSettings, and conditional nvram/sudo.
+# 6. setup_system_preferences conditional killall, mocked activateSettings, UI defaults, pmset, and conditional nvram/sudo.
 (
   source "$1/setup.sh"
   state_dir="$work/prefs"
@@ -825,6 +827,9 @@ work="$2"
   printf "finder-v1\n" >"$state_dir/com.apple.finder"
   printf "0\n" >"$state_dir/tsm"
   nvram_val=$'StartupMute\t%01'
+  pmset_output=$'Battery Power:\n Sleep On Power Button 1\n displaysleep         2\n sleep                1\nAC Power:   \n Sleep On Power Button 1\n displaysleep         0\n disksleep            10\n networkoversleep     0\n sleep                0\nUPS Power:\n sleep                1'
+  pmset_exit=0
+  sudo_status=0
   mutate_domains=0
   killed=()
   sudo_calls=()
@@ -837,8 +842,14 @@ work="$2"
     fi
     exit 91
   }
+  pmset() {
+    [[ "$*" == "-g custom" ]] || exit 91
+    (( pmset_exit == 0 )) || return "$pmset_exit"
+    printf "%s\n" "$pmset_output"
+  }
   sudo() {
     sudo_calls+=("$*")
+    return "$sudo_status"
   }
   ensure_sudo() {
     CAN_SUDO=1
@@ -849,13 +860,18 @@ work="$2"
       cat "$state_dir/$2"
     elif [[ "$1" == read && "$2" == NSGlobalDomain && "$3" == TSMLanguageIndicatorEnabled ]]; then
       cat "$state_dir/tsm"
-    elif (( mutate_domains )); then
-      if [[ "$1" == write && "$2" == com.apple.dock ]]; then
-        printf "dock-v2\n" >"$state_dir/com.apple.dock"
-      elif [[ "$1" == write && "$2" == com.apple.finder ]]; then
-        printf "finder-v2\n" >"$state_dir/com.apple.finder"
-      elif [[ "$1" == write && "$2" == NSGlobalDomain && "$3" == TSMLanguageIndicatorEnabled ]]; then
-        printf "false\n" >"$state_dir/tsm"
+    else
+      if [[ "$1" == write || "$2" == write ]]; then
+        print -r -- "$*" >>"$state_dir/defaults-writes"
+      fi
+      if (( mutate_domains )); then
+        if [[ "$1" == write && "$2" == com.apple.dock ]]; then
+          printf "dock-v2\n" >"$state_dir/com.apple.dock"
+        elif [[ "$1" == write && "$2" == com.apple.finder ]]; then
+          printf "finder-v2\n" >"$state_dir/com.apple.finder"
+        elif [[ "$1" == write && "$2" == NSGlobalDomain && "$3" == TSMLanguageIndicatorEnabled ]]; then
+          printf "false\n" >"$state_dir/tsm"
+        fi
       fi
     fi
   }
@@ -864,20 +880,95 @@ work="$2"
   }
 
   ! needs_startup_mute
+  ! needs_ac_sleep_disabled
+  : >"$state_dir/defaults-writes"
   setup_system_preferences "$mock_activate" >/dev/null
   (( ${#killed[@]} == 0 && ${#sudo_calls[@]} == 0 ))
   [[ "$(<"$state_dir/activate-calls")" == "-u" ]]
 
+  defaults_log="$(<"$state_dir/defaults-writes")"
+  for expected_write in \
+    "write NSGlobalDomain NSGlassTintAmount -float 1" \
+    "write NSGlobalDomain NSAutomaticWindowAnimationsEnabled -bool false" \
+    "write NSGlobalDomain NSWindowResizeTime -float 0.001" \
+    "write NSGlobalDomain QLPanelAnimationDuration -float 0" \
+    "write com.apple.finder DisableAllAnimations -bool true" \
+    "write com.apple.dock autohide-time-modifier -float 0" \
+    "write com.apple.dock launchanim -bool false" \
+    "write com.apple.dock mineffect -string scale"; do
+    [[ $'\n'"$defaults_log"$'\n' == *$'\n'"$expected_write"$'\n'* ]]
+  done
+  for forbidden_key in \
+    "NSScrollAnimationEnabled" \
+    "expose-animation-duration" \
+    "com.apple.universalaccess" \
+    "com.apple.Accessibility"; do
+    [[ "$defaults_log" != *"$forbidden_key"* ]]
+  done
+
   fallback_out="$(setup_system_preferences "$state_dir/missing-activateSettings")"
   [[ "$fallback_out" == *"Key repeat defaults take effect after the next login."* ]]
 
+  # AC sleep=1 alone triggers ensure_sudo and pmset -c sleep 0 without nvram.
+  pmset_output=$'Battery Power:\n sleep                0\nAC Power:\n displaysleep         0\n sleep                1'
+  needs_ac_sleep_disabled
+  CAN_SUDO=0
+  SUDO_CHECKED=0
+  sudo_calls=()
+  setup_system_preferences "$mock_activate" >/dev/null
+  [[ "${sudo_calls[*]}" == "ensure_sudo pmset -c sleep 0" ]]
+
+  # pmset failure or missing sleep key falls back to enabling AC sleep block; sudo failure logs skip.
+  pmset_exit=1
+  needs_ac_sleep_disabled
+  pmset_exit=0
+  pmset_output=$'AC Power:\n displaysleep         0'
+  needs_ac_sleep_disabled
+  CAN_SUDO=0
+  SUDO_CHECKED=0
+  SKIPPED=()
+  sudo_calls=()
+  sudo_status=1
+  setup_system_preferences "$mock_activate" >/dev/null 2>&1
+  [[ "${SKIPPED[*]}" == "Could not disable automatic sleep on AC power." ]]
+  sudo_status=0
+
+  # Both StartupMute and AC sleep missing request sudo once and apply both.
   mutate_domains=1
   nvram_val=""
+  pmset_output=$'AC Power:\n sleep                1'
   needs_startup_mute
+  needs_ac_sleep_disabled
+  CAN_SUDO=0
+  SUDO_CHECKED=0
+  SKIPPED=()
+  sudo_calls=()
   setup_system_preferences "$mock_activate" >/dev/null
   [[ "${killed[*]}" == "Dock Finder TextInputMenuAgent" ]]
-  [[ "${sudo_calls[*]}" == "ensure_sudo nvram StartupMute=%01" ]]
-  [[ "$(<"$state_dir/activate-calls")" == $'-u\n-u' ]]
+  [[ "${sudo_calls[*]}" == "ensure_sudo nvram StartupMute=%01 pmset -c sleep 0" ]]
+
+  # main pre-authenticates sudo when only AC sleep needs updating, unless --skip-system-defaults.
+  nvram_val=$'StartupMute\t%01'
+  pmset_output=$'AC Power:\n sleep                1'
+  preflight_setup() { :; }
+  accept_xcode_license() { :; }
+  setup_system_preferences() { :; }
+  install_homebrew() { :; }
+  install_brew_packages() { :; }
+  link_dotfiles() { :; }
+  run_parallel_installers() { :; }
+  reload_kitty() { :; }
+  restart_services() { :; }
+  print_summary() { :; }
+  CAN_SUDO=0
+  SUDO_CHECKED=0
+  sudo_calls=()
+  APPLY_SYSTEM_DEFAULTS=1
+  main --skip-system-defaults >/dev/null
+  (( ${#sudo_calls[@]} == 0 ))
+  APPLY_SYSTEM_DEFAULTS=1
+  main >/dev/null
+  [[ "${sudo_calls[*]}" == "ensure_sudo" ]]
 )
 '''
     res = subprocess.run(
@@ -1015,6 +1106,7 @@ with tempfile.TemporaryDirectory(prefix="dotfiles-brew-spec-") as directory:
     apps = work / "Applications"
     (apps / "Zed.app").mkdir(parents=True)
     (apps / "Mos.app").mkdir(parents=True)
+    (apps / "OrbStack.app").mkdir(parents=True)
     empty_apps = work / "EmptyApplications"
     empty_apps.mkdir()
 

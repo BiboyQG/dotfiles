@@ -515,6 +515,32 @@ needs_startup_mute() {
   [[ "$(nvram StartupMute 2>/dev/null || true)" != $'StartupMute\t%01' ]]
 }
 
+needs_ac_sleep_disabled() {
+  local output line in_ac=0
+  local -a fields
+
+  output="$(pmset -g custom 2>/dev/null)" || return 0
+  for line in "${(@f)output}"; do
+    line="${line%"${line##*[![:space:]]}"}"
+    if [[ -n "$line" && "$line" != [[:space:]]* ]]; then
+      if [[ "$line" == "AC Power:" ]]; then
+        in_ac=1
+      else
+        in_ac=0
+      fi
+      continue
+    fi
+    if (( in_ac )); then
+      fields=(${=line})
+      if [[ "${fields[1]:-}" == "sleep" ]]; then
+        [[ "${fields[2]:-}" == "0" ]] && return 1
+        return 0
+      fi
+    fi
+  done
+  return 0
+}
+
 setup_system_preferences() {
   log "Applying macOS defaults"
 
@@ -544,6 +570,10 @@ setup_system_preferences() {
   defaults write NSGlobalDomain com.apple.springing.delay -float 0
   defaults write NSGlobalDomain _HIHideMenuBar -bool true
   defaults write NSGlobalDomain NSWindowShouldDragOnGesture -bool true
+  defaults write NSGlobalDomain NSGlassTintAmount -float 1
+  defaults write NSGlobalDomain NSAutomaticWindowAnimationsEnabled -bool false
+  defaults write NSGlobalDomain NSWindowResizeTime -float 0.001
+  defaults write NSGlobalDomain QLPanelAnimationDuration -float 0
   defaults write com.apple.WindowManager EnableStandardClickToShowDesktop -bool false
   defaults write com.apple.WindowManager EnableTiledWindowMargins -bool false
   defaults write com.apple.finder ShowStatusBar -bool true
@@ -555,8 +585,12 @@ setup_system_preferences() {
   defaults write com.apple.desktopservices DSDontWriteNetworkStores -bool true
   defaults write com.apple.finder FXPreferredViewStyle -string "Nlsv"
   defaults write com.apple.finder WarnOnEmptyTrash -bool false
+  defaults write com.apple.finder DisableAllAnimations -bool true
   defaults write com.apple.dock autohide -bool true
   defaults write com.apple.dock "autohide-delay" -float "0"
+  defaults write com.apple.dock "autohide-time-modifier" -float "0"
+  defaults write com.apple.dock launchanim -bool false
+  defaults write com.apple.dock mineffect -string "scale"
   defaults write com.apple.dock mru-spaces -bool false
   defaults write com.apple.dock expose-group-apps -bool true
   # The input-source indicator beside the cursor blocks the focused app's
@@ -585,6 +619,12 @@ setup_system_preferences() {
     (( CAN_SUDO )) || ensure_sudo
     if ! sudo_run nvram StartupMute=%01; then
       skip "Could not set the startup mute NVRAM value on this Mac."
+    fi
+  fi
+  if needs_ac_sleep_disabled; then
+    (( CAN_SUDO )) || ensure_sudo
+    if ! sudo_run pmset -c sleep 0; then
+      skip "Could not disable automatic sleep on AC power."
     fi
   fi
 }
@@ -1209,7 +1249,7 @@ run_parallel_installers() {
 main() {
   parse_args "$@"
   preflight_setup
-  if (( APPLY_SYSTEM_DEFAULTS )) && needs_startup_mute; then
+  if (( APPLY_SYSTEM_DEFAULTS )) && { needs_startup_mute || needs_ac_sleep_disabled; }; then
     ensure_sudo
   fi
   accept_xcode_license

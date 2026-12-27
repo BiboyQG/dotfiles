@@ -41,6 +41,7 @@ brew_bundle_cask_skip() {
   local -a unmanaged_apps=(
     "zed:$apps_dir/Zed.app"
     "mos:$apps_dir/Mos.app"
+    "orbstack:$apps_dir/OrbStack.app"
   )
 
   for pair in "${unmanaged_apps[@]}"; do

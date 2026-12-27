@@ -16,7 +16,7 @@ cd ~/workspace/dotfiles
 zsh setup.sh --skip-system-defaults
 ```
 
-Setup installs or updates tools, links configurations, and restarts or reloads kitty, LockIME, AeroSpace, and SketchyBar. To also apply macOS defaults and NVRAM preferences, run `zsh setup.sh`.
+Setup installs or updates tools, links configurations, and restarts or reloads kitty, LockIME, AeroSpace, and SketchyBar. To also apply macOS defaults, AC power, and NVRAM preferences, run `zsh setup.sh`.
 
 ## Checks
 
