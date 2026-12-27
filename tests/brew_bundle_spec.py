@@ -947,18 +947,21 @@ work="$2"
   [[ "${killed[*]}" == "Dock Finder TextInputMenuAgent" ]]
   [[ "${sudo_calls[*]}" == "ensure_sudo nvram StartupMute=%01 pmset -c sleep 0" ]]
 
-  # main pre-authenticates sudo when only AC sleep needs updating, unless --skip-system-defaults.
+  # main pre-authenticates sudo when only AC sleep needs updating, and runs
+  # setup_spotlight_exclusions after link_dotfiles unless --skip-system-defaults.
   nvram_val=$'StartupMute\t%01'
   pmset_output=$'AC Power:\n sleep                1'
-  preflight_setup() { :; }
-  accept_xcode_license() { :; }
-  setup_system_preferences() { :; }
-  install_homebrew() { :; }
-  install_brew_packages() { :; }
-  link_dotfiles() { :; }
-  run_parallel_installers() { :; }
-  reload_kitty() { :; }
-  restart_services() { :; }
+  main_events=()
+  preflight_setup() { main_events+=("preflight"); }
+  accept_xcode_license() { main_events+=("xcode"); }
+  setup_system_preferences() { main_events+=("prefs"); }
+  install_homebrew() { main_events+=("homebrew"); }
+  install_brew_packages() { main_events+=("brew"); }
+  link_dotfiles() { main_events+=("link"); }
+  setup_spotlight_exclusions() { main_events+=("spotlight"); }
+  run_parallel_installers() { main_events+=("installers"); }
+  reload_kitty() { main_events+=("kitty"); }
+  restart_services() { main_events+=("services"); }
   print_summary() { :; }
   CAN_SUDO=0
   SUDO_CHECKED=0
@@ -966,9 +969,144 @@ work="$2"
   APPLY_SYSTEM_DEFAULTS=1
   main --skip-system-defaults >/dev/null
   (( ${#sudo_calls[@]} == 0 ))
+  [[ "${main_events[*]}" == "preflight xcode homebrew brew link installers kitty services" ]]
+  main_events=()
   APPLY_SYSTEM_DEFAULTS=1
   main >/dev/null
   [[ "${sudo_calls[*]}" == "ensure_sudo" ]]
+  [[ "${main_events[*]}" == "preflight xcode prefs homebrew brew link spotlight installers kitty services" ]]
+)
+
+# 7. setup_spotlight_exclusions idempotent CoreServices RPCs, symlink/NFD canonicalization, and graceful skip.
+(
+  source "$1/setup.sh"
+  spot_dir="$work/spotlight-caf\u00e9"
+  mkdir -p "$spot_dir/real-ws" "$spot_dir/home/.claude" "$spot_dir/home/.codex"
+  ln -s "$spot_dir/real-ws" "$spot_dir/home/workspace"
+  export HOME="$spot_dir/home"
+
+  cat >"$spot_dir/mock_cs.c" <<'C'
+#include <CoreFoundation/CoreFoundation.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+CFArrayRef _MDCopyExclusionList(void) {
+  const char *mode = getenv("MOCK_MD_COPY_MODE");
+  if (mode && strcmp(mode, "null") == 0) {
+    return NULL;
+  }
+  if (mode && strcmp(mode, "badtype") == 0) {
+    return (CFArrayRef)CFStringCreateWithCString(NULL, "not-an-array", kCFStringEncodingUTF8);
+  }
+  const char *db = getenv("MOCK_MD_DB");
+  CFMutableArrayRef arr = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+  if (!db) {
+    return arr;
+  }
+  FILE *fp = fopen(db, "r");
+  if (!fp) {
+    return arr;
+  }
+  char line[4096];
+  while (fgets(line, sizeof(line), fp)) {
+    size_t len = strlen(line);
+    while (len > 0 && (line[len - 1] == '\\n' || line[len - 1] == '\\r')) {
+      line[--len] = '\\0';
+    }
+    if (len == 0) {
+      continue;
+    }
+    CFStringRef s = CFStringCreateWithCString(NULL, line, kCFStringEncodingUTF8);
+    if (s) {
+      CFArrayAppendValue(arr, s);
+      CFRelease(s);
+    }
+  }
+  fclose(fp);
+  return arr;
+}
+
+int _MDSetExclusion(CFStringRef path, Boolean exclude) {
+  const char *rc_env = getenv("MOCK_MD_SET_RC");
+  if (rc_env && atoi(rc_env) != 0) {
+    return atoi(rc_env);
+  }
+  char buf[4096];
+  if (!path || !CFStringGetCString(path, buf, sizeof(buf), kCFStringEncodingUTF8)) {
+    return -1;
+  }
+  const char *calls = getenv("MOCK_MD_CALLS");
+  if (calls) {
+    FILE *cf = fopen(calls, "a");
+    if (cf) {
+      fprintf(cf, "%d:%s\\n", (int)exclude, buf);
+      fclose(cf);
+    }
+  }
+  const char *db = getenv("MOCK_MD_DB");
+  if (db && exclude) {
+    FILE *df = fopen(db, "a");
+    if (df) {
+      fprintf(df, "%s\\n", buf);
+      fclose(df);
+    }
+  }
+  return 0;
+}
+C
+  cat >"$spot_dir/empty_cs.c" <<'C'
+int placeholder_symbol(void) { return 0; }
+C
+  cc -std=c99 -Wall -Wextra -Werror -dynamiclib -framework CoreFoundation \
+    "$spot_dir/mock_cs.c" -o "$spot_dir/mock_cs.dylib"
+  cc -std=c99 -Wall -Wextra -Werror -dynamiclib \
+    "$spot_dir/empty_cs.c" -o "$spot_dir/empty_cs.dylib"
+
+  export MOCK_MD_DB="$spot_dir/exclusions.txt"
+  export MOCK_MD_CALLS="$spot_dir/calls.txt"
+  printf "%s\\n" "${work:A}/spotlight-cafe\u0301/home/.claude" >"$MOCK_MD_DB"
+  : >"$MOCK_MD_CALLS"
+  SKIPPED=()
+
+  # Existing NFD .claude matches NFC disk path; symlinked workspace resolves to real-ws; absent .gemini is omitted.
+  setup_spotlight_exclusions "$spot_dir/mock_cs.dylib" >/dev/null
+  (( ${#SKIPPED[@]} == 0 ))
+  [[ "$(<"$MOCK_MD_CALLS")" == $'1:'"${spot_dir:A}/real-ws"$'\\n1:'"${HOME:A}/.codex" ]]
+
+  # Second run is a pure read-only no-op even when mds returns all paths in NFD.
+  python3 -c 'import pathlib, sys, unicodedata; p = pathlib.Path(sys.argv[1]); p.write_text(unicodedata.normalize("NFD", p.read_text(encoding="utf-8")), encoding="utf-8")' "$MOCK_MD_DB"
+  : >"$MOCK_MD_CALLS"
+  setup_spotlight_exclusions "$spot_dir/mock_cs.dylib" >/dev/null
+  (( ${#SKIPPED[@]} == 0 ))
+  [[ ! -s "$MOCK_MD_CALLS" ]]
+
+  # NULL list from _MDCopyExclusionList still adds targets when _MDSetExclusion succeeds.
+  mkdir -p "$HOME/.gemini"
+  MOCK_MD_COPY_MODE=null setup_spotlight_exclusions "$spot_dir/mock_cs.dylib" >/dev/null
+  (( ${#SKIPPED[@]} == 0 ))
+  grep -Fq "1:${HOME:A}/.gemini" "$MOCK_MD_CALLS"
+
+  # Non-zero _MDSetExclusion, bad CFType, missing private symbols, and missing python3 all skip cleanly.
+  SKIPPED=()
+  rm -f "$MOCK_MD_DB"
+  MOCK_MD_SET_RC=4 setup_spotlight_exclusions "$spot_dir/mock_cs.dylib" >/dev/null 2>&1
+  [[ "${SKIPPED[*]}" == "Could not configure Spotlight Search Privacy exclusions; add them in System Settings > Spotlight." ]]
+
+  SKIPPED=()
+  MOCK_MD_COPY_MODE=badtype setup_spotlight_exclusions "$spot_dir/mock_cs.dylib" >/dev/null 2>&1
+  [[ "${SKIPPED[*]}" == "Could not configure Spotlight Search Privacy exclusions; add them in System Settings > Spotlight." ]]
+
+  SKIPPED=()
+  setup_spotlight_exclusions "$spot_dir/empty_cs.dylib" >/dev/null 2>&1
+  [[ "${SKIPPED[*]}" == "Could not configure Spotlight Search Privacy exclusions; add them in System Settings > Spotlight." ]]
+
+  SKIPPED=()
+  saved_have="${functions[have]}"
+  have() { [[ "$1" != python3 ]] && command -v "$1" >/dev/null 2>&1; }
+  setup_spotlight_exclusions "$spot_dir/mock_cs.dylib" >/dev/null 2>&1
+  functions[have]="$saved_have"
+  [[ "${SKIPPED[*]}" == "python3 is unavailable; add Spotlight exclusions in System Settings > Spotlight." ]]
 )
 '''
     res = subprocess.run(

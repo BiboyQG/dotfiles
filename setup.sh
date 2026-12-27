@@ -629,6 +629,131 @@ setup_system_preferences() {
   fi
 }
 
+setup_spotlight_exclusions() {
+  local coreservices_lib="${1:-/System/Library/Frameworks/CoreServices.framework/CoreServices}"
+  local dir
+  local -a targets=()
+
+  log "Configuring Spotlight Search Privacy exclusions"
+  for dir in \
+    "$HOME/workspace" \
+    "$HOME/.claude" \
+    "$HOME/.codex" \
+    "$HOME/.gemini"; do
+    [[ -d "$dir" ]] && targets+=("${dir:A}")
+  done
+  (( ${#targets[@]} )) || return 0
+
+  if ! have python3; then
+    skip "python3 is unavailable; add Spotlight exclusions in System Settings > Spotlight."
+    return 0
+  fi
+
+  # System Settings > Spotlight > Search Privacy uses CoreServices's private
+  # _MDCopyExclusionList / _MDSetExclusion RPCs to mds (no sudo or Full Disk
+  # Access needed for user-owned folders); skip if a future macOS drops them.
+  if ! python3 - "$coreservices_lib" "${targets[@]}" <<'PY'
+import ctypes
+import os
+import sys
+import unicodedata
+
+UTF8 = 0x08000100
+
+
+def norm(path: str) -> str:
+    return unicodedata.normalize("NFC", os.path.realpath(path))
+
+
+def main() -> int:
+    coreservices_path = sys.argv[1]
+    targets = sys.argv[2:]
+    cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    cs = ctypes.CDLL(coreservices_path)
+
+    cf.CFGetTypeID.argtypes = [ctypes.c_void_p]
+    cf.CFGetTypeID.restype = ctypes.c_ulong
+    cf.CFArrayGetTypeID.argtypes = []
+    cf.CFArrayGetTypeID.restype = ctypes.c_ulong
+    cf.CFStringGetTypeID.argtypes = []
+    cf.CFStringGetTypeID.restype = ctypes.c_ulong
+    cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+    cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+    cf.CFArrayGetCount.argtypes = [ctypes.c_void_p]
+    cf.CFArrayGetCount.restype = ctypes.c_long
+    cf.CFArrayGetValueAtIndex.argtypes = [ctypes.c_void_p, ctypes.c_long]
+    cf.CFArrayGetValueAtIndex.restype = ctypes.c_void_p
+    cf.CFStringGetLength.argtypes = [ctypes.c_void_p]
+    cf.CFStringGetLength.restype = ctypes.c_long
+    cf.CFStringGetMaximumSizeForEncoding.argtypes = [ctypes.c_long, ctypes.c_uint32]
+    cf.CFStringGetMaximumSizeForEncoding.restype = ctypes.c_long
+    cf.CFStringGetCString.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_long,
+        ctypes.c_uint32,
+    ]
+    cf.CFStringGetCString.restype = ctypes.c_ubyte
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    cf.CFRelease.restype = None
+
+    copy_list = getattr(cs, "_MDCopyExclusionList", None)
+    set_exclusion = getattr(cs, "_MDSetExclusion", None)
+    if copy_list is None or set_exclusion is None:
+        return 1
+    copy_list.argtypes = []
+    copy_list.restype = ctypes.c_void_p
+    set_exclusion.argtypes = [ctypes.c_void_p, ctypes.c_ubyte]
+    set_exclusion.restype = ctypes.c_int
+
+    existing: set[str] = set()
+    arr = copy_list()
+    if arr:
+        array_type = cf.CFArrayGetTypeID()
+        string_type = cf.CFStringGetTypeID()
+        try:
+            if cf.CFGetTypeID(arr) != array_type:
+                return 1
+            count = cf.CFArrayGetCount(arr)
+            for idx in range(count):
+                item = cf.CFArrayGetValueAtIndex(arr, idx)
+                if not item or cf.CFGetTypeID(item) != string_type:
+                    return 1
+                cap = cf.CFStringGetMaximumSizeForEncoding(cf.CFStringGetLength(item), UTF8) + 1
+                buf = ctypes.create_string_buffer(cap)
+                if not cf.CFStringGetCString(item, buf, cap, UTF8):
+                    return 1
+                existing.add(norm(os.fsdecode(buf.value)))
+        finally:
+            cf.CFRelease(arr)
+
+    for target in targets:
+        key = norm(target)
+        if key in existing:
+            continue
+        real_target = os.path.realpath(target)
+        cf_path = cf.CFStringCreateWithCString(None, os.fsencode(real_target), UTF8)
+        if not cf_path:
+            return 1
+        try:
+            if set_exclusion(cf_path, 1) != 0:
+                return 1
+        finally:
+            cf.CFRelease(cf_path)
+        existing.add(key)
+    return 0
+
+
+try:
+    raise SystemExit(main())
+except Exception:
+    raise SystemExit(1)
+PY
+  then
+    skip "Could not configure Spotlight Search Privacy exclusions; add them in System Settings > Spotlight."
+  fi
+}
+
 install_homebrew() {
   log "Checking Homebrew"
 
@@ -1261,6 +1386,9 @@ main() {
   install_homebrew
   install_brew_packages
   link_dotfiles
+  if (( APPLY_SYSTEM_DEFAULTS )); then
+    setup_spotlight_exclusions
+  fi
   run_parallel_installers
   reload_kitty
   local exit_code=0
