@@ -6,7 +6,7 @@
 
 Run the commands in the [README quick start](../README.md#quick-start); to update an existing clone, run `git pull` and then `zsh setup.sh --skip-system-defaults` in it. Setup exits when the Xcode Command Line Tools are missing.
 
-With `--skip-system-defaults`, setup asks for an administrator password only to install Homebrew, accept a pending Xcode license, or install or upgrade the pkg-based casks (SF Mono, SF Pro). Run `zsh setup.sh` without the flag once on each Mac: its defaults step turns off the input-source indicator (which otherwise stalls AeroSpace on every switch LockIME makes), reduces UI animation and Liquid Glass overhead, disables automatic system sleep on AC power, and excludes `~/workspace`, `~/.claude`, `~/.codex`, and `~/.gemini` from Spotlight indexing.
+With `--skip-system-defaults`, setup asks for an administrator password only to install Homebrew, accept a pending Xcode license, or install or upgrade the pkg-based casks (SF Mono, SF Pro). Run `zsh setup.sh` without the flag once on each Mac: its defaults step turns off the input-source indicator (which otherwise stalls AeroSpace on every switch LockIME makes), reduces UI animation and Liquid Glass overhead (including Accessibility Reduce motion and Reduce transparency when the terminal has Full Disk Access), disables automatic system sleep on AC power, and excludes `~/workspace`, `~/.claude`, `~/.codex`, and `~/.gemini` from Spotlight indexing.
 
 The Yazi flavor is installed at the revision pinned in [`package.toml`](../home/.config/yazi/package.toml), so a fresh machine matches the repository. To move that pin to the latest upstream version, run:
 
@@ -21,7 +21,7 @@ Setup stops on a conflicting existing file instead of adopting it; move or merge
 ## What setup does
 
 1. Preflight before changing anything: Stow conflicts, `~/.zprofile`, modified or foreign checkouts of the zsh plugins, Homebrew taps and the Catppuccin tmux checkout, and strict validation of a running AeroSpace's configuration (a stopped AeroSpace is validated right after launch).
-2. Apply macOS defaults, AC power settings, and NVRAM settings, unless `--skip-system-defaults` is given.
+2. Apply macOS defaults (including Accessibility Reduce motion and Reduce transparency when the terminal has Full Disk Access), AC power settings, and NVRAM settings, unless `--skip-system-defaults` is given.
 3. Install Homebrew if missing, install or upgrade the [Brewfile](../Brewfile) bundle (which taps third-party repositories and trusts tap-qualified entries), upgrade any remaining outdated formulae (including transitive dependencies not listed directly in `Brewfile`), and verify dynamic library linkage across all installed formulae. A Zed, Mos, or OrbStack app that Homebrew did not install is kept, and the Mos cask is installed on a Mac Studio only (`check.sh --live` applies the same rule).
 4. Link `home/` with `stow --no-folding` (keeping target directories real rather than folding them into directory symlinks) without adopting existing files, create `~/.gitconfig` empty if it is missing, and (unless `--skip-system-defaults` is given) exclude `~/workspace`, `~/.claude`, `~/.codex`, and `~/.gemini` from Spotlight Search Privacy.
 5. Install or update Claude Code, Codex CLI, and Antigravity CLI (official installers, `~/.local/bin`), the Git-managed zsh plugins (`${XDG_DATA_HOME:-~/.local/share}/zsh/plugins`, compiled to `.zwc` with a rebuilt completion dump), kitty, the `zed` CLI link (`~/.local/bin/zed` when Homebrew's `zed` CLI is absent), SbarLua and the SketchyBar menu helper (`~/.local/libexec/sketchybar`), the Catppuccin tmux plugin, and the pinned Yazi flavor; undeclared zsh and tmux plugins are removed.
@@ -31,7 +31,7 @@ Setup stops on a conflicting existing file instead of adopting it; move or merge
 
 macOS protects these preferences behind TCC/Full Disk Access or first-run app prompts, so set them once in System Settings on each Mac:
 
-- **UI motion and transparency** (*System Settings > Accessibility > Display*): turn on **Reduce motion** to remove residual space/fullscreen transitions alongside AeroSpace, and optionally **Reduce transparency** if you want flat surfaces beyond Liquid Glass Tinted (`NSGlassTintAmount = 1`, which `setup.sh` sets automatically).
+- **Terminal Full Disk Access** (*System Settings > Privacy & Security > Full Disk Access*): grant Full Disk Access to kitty (or Terminal) before running `zsh setup.sh` so it can enable Accessibility **Reduce motion** and **Reduce transparency** in `com.apple.universalaccess` (or toggle them directly in *System Settings > Accessibility > Display* if setup reports skipping them).
 - **OrbStack first run and Docker Desktop migration**: if Docker Desktop was installed manually, quit and uninstall `Docker.app` first, then open `OrbStack.app` once so it links `/usr/local/bin/docker*` and updates the Docker context and credential store. Afterwards check `git -C ~/workspace/dotfiles status`: if OrbStack appended its `init.zsh` line through the `~/.zprofile` symlink, move that line into `~/.zprofile.local` and restore `home/.zprofile`.
 - **Apple Intelligence** (*System Settings > Apple Intelligence & Siri*, optional): turn off on a memory- or storage-constrained MacBook Pro if unused.
 

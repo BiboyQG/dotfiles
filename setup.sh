@@ -629,6 +629,80 @@ setup_system_preferences() {
   fi
 }
 
+setup_accessibility_display() {
+  local appservices_lib="${1:-/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices}"
+
+  log "Configuring Accessibility Reduce motion and Reduce transparency"
+  if ! have python3; then
+    skip "python3 is unavailable; enable Reduce motion and Reduce transparency in System Settings > Accessibility > Display."
+    return 0
+  fi
+
+  # HIServices writes com.apple.universalaccess (TCC-protected: the calling
+  # terminal needs Full Disk Access) and posts distributed notifications so
+  # WindowServer applies both toggles immediately; a fresh subprocess verifies
+  # cfprefsd persisted the write instead of rejecting it silently.
+  if ! python3 - "$appservices_lib" <<'PY'
+import ctypes
+import subprocess
+import sys
+
+VERIFY_CODE = """
+import ctypes, sys
+lib = ctypes.CDLL(sys.argv[1])
+for name in ("_AXInterfaceGetReduceMotionEnabled", "_AXInterfaceGetReduceTransparencyEnabled"):
+    fn = getattr(lib, name, None)
+    if fn is None:
+        raise SystemExit(1)
+    fn.argtypes = []
+    fn.restype = ctypes.c_ubyte
+    if not fn():
+        raise SystemExit(1)
+"""
+
+
+def main() -> int:
+    lib_path = sys.argv[1]
+    lib = ctypes.CDLL(lib_path)
+    get_motion = getattr(lib, "_AXInterfaceGetReduceMotionEnabled", None)
+    set_motion = getattr(lib, "_AXInterfaceSetReduceMotionEnabled", None)
+    get_transp = getattr(lib, "_AXInterfaceGetReduceTransparencyEnabled", None)
+    set_transp = getattr(lib, "_AXInterfaceSetReduceTransparencyEnabled", None)
+    if None in (get_motion, set_motion, get_transp, set_transp):
+        return 1
+
+    get_motion.argtypes = []
+    get_motion.restype = ctypes.c_ubyte
+    set_motion.argtypes = [ctypes.c_ubyte]
+    set_motion.restype = None
+    get_transp.argtypes = []
+    get_transp.restype = ctypes.c_ubyte
+    set_transp.argtypes = [ctypes.c_ubyte]
+    set_transp.restype = None
+
+    motion = bool(get_motion())
+    transp = bool(get_transp())
+    if motion and transp:
+        return 0
+    if not motion:
+        set_motion(1)
+    if not transp:
+        set_transp(1)
+
+    res = subprocess.run([sys.executable, "-c", VERIFY_CODE, lib_path])
+    return 0 if res.returncode == 0 else 1
+
+
+try:
+    raise SystemExit(main())
+except Exception:
+    raise SystemExit(1)
+PY
+  then
+    skip "Could not enable Reduce motion and Reduce transparency; grant Full Disk Access to your terminal or set them in System Settings > Accessibility > Display."
+  fi
+}
+
 setup_spotlight_exclusions() {
   local coreservices_lib="${1:-/System/Library/Frameworks/CoreServices.framework/CoreServices}"
   local dir
@@ -1380,6 +1454,7 @@ main() {
   accept_xcode_license
   if (( APPLY_SYSTEM_DEFAULTS )); then
     setup_system_preferences
+    setup_accessibility_display
   else
     info "Skipping macOS defaults"
   fi

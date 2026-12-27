@@ -955,6 +955,7 @@ work="$2"
   preflight_setup() { main_events+=("preflight"); }
   accept_xcode_license() { main_events+=("xcode"); }
   setup_system_preferences() { main_events+=("prefs"); }
+  setup_accessibility_display() { main_events+=("ax"); }
   install_homebrew() { main_events+=("homebrew"); }
   install_brew_packages() { main_events+=("brew"); }
   link_dotfiles() { main_events+=("link"); }
@@ -974,7 +975,7 @@ work="$2"
   APPLY_SYSTEM_DEFAULTS=1
   main >/dev/null
   [[ "${sudo_calls[*]}" == "ensure_sudo" ]]
-  [[ "${main_events[*]}" == "preflight xcode prefs homebrew brew link spotlight installers kitty services" ]]
+  [[ "${main_events[*]}" == "preflight xcode prefs ax homebrew brew link spotlight installers kitty services" ]]
 )
 
 # 7. setup_spotlight_exclusions idempotent CoreServices RPCs, symlink/NFD canonicalization, and graceful skip.
@@ -1107,6 +1108,155 @@ C
   setup_spotlight_exclusions "$spot_dir/mock_cs.dylib" >/dev/null 2>&1
   functions[have]="$saved_have"
   [[ "${SKIPPED[*]}" == "python3 is unavailable; add Spotlight exclusions in System Settings > Spotlight." ]]
+)
+
+# 8. setup_accessibility_display HIServices setters, cross-process TCC verification, idempotency, and skip.
+(
+  source "$1/setup.sh"
+  ax_dir="$work/ax-display"
+  mkdir -p "$ax_dir"
+
+  cat >"$ax_dir/mock_ax.c" <<'C'
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef unsigned char Boolean;
+static int in_proc_motion = -1;
+static int in_proc_transp = -1;
+
+static void read_persisted(int *motion, int *transp) {
+  *motion = 0;
+  *transp = 0;
+  const char *state = getenv("MOCK_AX_STATE");
+  if (!state) {
+    return;
+  }
+  FILE *fp = fopen(state, "r");
+  if (!fp) {
+    return;
+  }
+  if (fscanf(fp, "%d %d", motion, transp) != 2) {
+    *motion = 0;
+    *transp = 0;
+  }
+  fclose(fp);
+}
+
+static void write_persisted(int motion, int transp) {
+  const char *state = getenv("MOCK_AX_STATE");
+  if (!state) {
+    return;
+  }
+  FILE *fp = fopen(state, "w");
+  if (fp) {
+    fprintf(fp, "%d %d\\n", motion, transp);
+    fclose(fp);
+  }
+}
+
+static void log_call(const char *name, int val) {
+  const char *calls = getenv("MOCK_AX_CALLS");
+  if (!calls) {
+    return;
+  }
+  FILE *fp = fopen(calls, "a");
+  if (fp) {
+    fprintf(fp, "%s:%d\\n", name, val);
+    fclose(fp);
+  }
+}
+
+Boolean _AXInterfaceGetReduceMotionEnabled(void) {
+  if (in_proc_motion != -1) {
+    return (Boolean)in_proc_motion;
+  }
+  int m = 0, t = 0;
+  read_persisted(&m, &t);
+  return (Boolean)(m != 0);
+}
+
+Boolean _AXInterfaceGetReduceTransparencyEnabled(void) {
+  if (in_proc_transp != -1) {
+    return (Boolean)in_proc_transp;
+  }
+  int m = 0, t = 0;
+  read_persisted(&m, &t);
+  return (Boolean)(t != 0);
+}
+
+void _AXInterfaceSetReduceMotionEnabled(Boolean enabled) {
+  int val = enabled ? 1 : 0;
+  log_call("motion", val);
+  in_proc_motion = val;
+  const char *reject = getenv("MOCK_AX_REJECT_WRITE");
+  if (reject && strcmp(reject, "1") == 0) {
+    return;
+  }
+  int m = 0, t = 0;
+  read_persisted(&m, &t);
+  write_persisted(val, t);
+}
+
+void _AXInterfaceSetReduceTransparencyEnabled(Boolean enabled) {
+  int val = enabled ? 1 : 0;
+  log_call("transp", val);
+  in_proc_transp = val;
+  const char *reject = getenv("MOCK_AX_REJECT_WRITE");
+  if (reject && strcmp(reject, "1") == 0) {
+    return;
+  }
+  int m = 0, t = 0;
+  read_persisted(&m, &t);
+  write_persisted(m, val);
+}
+C
+  cat >"$ax_dir/empty_ax.c" <<'C'
+int placeholder_ax(void) { return 0; }
+C
+  cc -std=c99 -Wall -Wextra -Werror -dynamiclib \
+    "$ax_dir/mock_ax.c" -o "$ax_dir/mock_ax.dylib"
+  cc -std=c99 -Wall -Wextra -Werror -dynamiclib \
+    "$ax_dir/empty_ax.c" -o "$ax_dir/empty_ax.dylib"
+
+  export MOCK_AX_STATE="$ax_dir/state.txt"
+  export MOCK_AX_CALLS="$ax_dir/calls.txt"
+
+  # 1. Simulated TCC rejection: in-process cache flips to 1, but fresh child readback catches unpersisted state.
+  printf "0 0\\n" >"$MOCK_AX_STATE"
+  : >"$MOCK_AX_CALLS"
+  SKIPPED=()
+  MOCK_AX_REJECT_WRITE=1 setup_accessibility_display "$ax_dir/mock_ax.dylib" >/dev/null 2>&1
+  [[ "$(<"$MOCK_AX_CALLS")" == $'motion:1\\ntransp:1' ]]
+  [[ "${SKIPPED[*]}" == "Could not enable Reduce motion and Reduce transparency; grant Full Disk Access to your terminal or set them in System Settings > Accessibility > Display." ]]
+
+  # 2. Partial state (motion already 1, transp 0) with FDA permitted: only transp is written and verified.
+  printf "1 0\\n" >"$MOCK_AX_STATE"
+  : >"$MOCK_AX_CALLS"
+  SKIPPED=()
+  setup_accessibility_display "$ax_dir/mock_ax.dylib" >/dev/null
+  (( ${#SKIPPED[@]} == 0 ))
+  [[ "$(<"$MOCK_AX_CALLS")" == "transp:1" ]]
+  [[ "$(<"$MOCK_AX_STATE")" == "1 1" ]]
+
+  # 3. Both already enabled: pure read-only no-op.
+  : >"$MOCK_AX_CALLS"
+  SKIPPED=()
+  setup_accessibility_display "$ax_dir/mock_ax.dylib" >/dev/null
+  (( ${#SKIPPED[@]} == 0 ))
+  [[ ! -s "$MOCK_AX_CALLS" ]]
+
+  # 4. Missing symbols and missing python3 both skip cleanly.
+  SKIPPED=()
+  setup_accessibility_display "$ax_dir/empty_ax.dylib" >/dev/null 2>&1
+  [[ "${SKIPPED[*]}" == "Could not enable Reduce motion and Reduce transparency; grant Full Disk Access to your terminal or set them in System Settings > Accessibility > Display." ]]
+
+  SKIPPED=()
+  saved_have="${functions[have]}"
+  have() { [[ "$1" != python3 ]] && command -v "$1" >/dev/null 2>&1; }
+  setup_accessibility_display "$ax_dir/mock_ax.dylib" >/dev/null 2>&1
+  functions[have]="$saved_have"
+  [[ "${SKIPPED[*]}" == "python3 is unavailable; enable Reduce motion and Reduce transparency in System Settings > Accessibility > Display." ]]
 )
 '''
     res = subprocess.run(
